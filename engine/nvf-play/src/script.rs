@@ -2534,6 +2534,7 @@ pub(crate) fn run_scripts(
     let world_secs = time.world_secs();
     let mut query_job = st.query_job.take();
     let Some(rt) = st.rt.as_mut() else {
+        st.due_scratch = due;
         st.query_job = query_job;
         return;
     };
@@ -2653,8 +2654,6 @@ pub(crate) fn run_scripts(
             aid_lines.push(serde_json::json!({"kind": "aid", "frame": rt.game.frame, "op": format!("{a:?}"), "error": r.err(),
                 "t": secs(rt.started), "gt": rt.game.time}));
         }
-        due.clear();
-        st.due_scratch = due;
         with_ray_caster(&mut phys, &play.0, location.world, || {
             for c in &console {
                 console_out.push(crate::console::run_call(rt, c));
@@ -2708,6 +2707,8 @@ pub(crate) fn run_scripts(
         marked = rt.newly_marked();
         loading_menu = std::mem::take(&mut rt.game.ui.loading_menu);
     });
+    due.clear();
+    st.due_scratch = due;
     st.walks.extend(walks);
     st.console_out.extend(console_out);
     st.query_job = query_job;
