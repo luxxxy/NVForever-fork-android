@@ -2169,7 +2169,6 @@ fn due_aids(st: &mut ScriptState, now: f32, due: &mut Vec<ScriptAid>) {
         }
     }
     let gates = &st.gates;
-    let mut due = Vec::new();
     st.aids.retain(|a| {
         let start = match &a.after {
             None => Some(0.0),
