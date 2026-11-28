@@ -100,7 +100,7 @@ use fnv_sim::world::{Activation, Outcome};
 use crate::game_start::GameStart;
 use fnv_sim::{FormId, RefTable, World};
 use fnv_world::WorldIndex;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -229,6 +229,9 @@ pub struct ScriptState {
     aids: Vec<TimedAid>,
     /// Reusable output for timed script aids due this frame.
     due_scratch: Vec<ScriptAid>,
+    /// Per-frame indexes for script reference-change effects; retain their allocations.
+    sent_ref_changes: HashSet<u32>,
+    ref_change_takers: HashMap<u32, Option<u32>>,
     /// The timed aids were looked at in a frame the scripts ran
     /// ([`script_events::delay_late_aids`] then).
     aids_started: bool,
@@ -418,7 +421,7 @@ impl ScriptState {
         let write = (!unattended || own_home).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
-        ScriptState { loader, rt: None, off, trace, aids, due_scratch: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
+        ScriptState { loader, rt: None, off, trace, aids, due_scratch: Vec::new(), sent_ref_changes: HashSet::new(), ref_change_takers: HashMap::new(), aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
     }
 
     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
@@ -2797,11 +2800,13 @@ pub(crate) fn run_scripts(
     if loading_menu && !effects.iter().any(|e| matches!(e, ScriptEffect::Travel(_) | ScriptEffect::DoorTravel(_))) {
         info!("script: EnableLoadingMenu with no move of the player: no loading screen (a screen without travel is not built)");
     }
-    let mut sent = BTreeSet::new();
+    let sent = &mut st.sent_ref_changes;
+    sent.clear();
     // References a script had an actor other than the player pick up this frame (Ringo
     // taking his own ammo at the start of Ghost Town Gunfight, #3918): not the player's
     // deed. A pick-up by the player in the same frame wins.
-    let mut takers: std::collections::HashMap<u32, Option<u32>> = std::collections::HashMap::new();
+    let takers = &mut st.ref_change_takers;
+    takers.clear();
     for e in &events {
         if let EventKind::Activated { reference, by, outcome: Some(v) } = &e.kind {
             if v["result"] == "picked_up" {
