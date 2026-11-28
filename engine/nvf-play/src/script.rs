@@ -229,6 +229,8 @@ pub struct ScriptState {
     aids: Vec<TimedAid>,
     /// Reusable output for timed script aids due this frame.
     due_scratch: Vec<ScriptAid>,
+    /// Reusable list of references newly marked for delete this frame.
+    marked_scratch: Vec<FormId>,
     /// Per-frame indexes for script reference-change effects; retain their allocations.
     sent_ref_changes: HashSet<u32>,
     ref_change_takers: HashMap<u32, Option<u32>>,
@@ -425,7 +427,7 @@ impl ScriptState {
         let write = (!unattended || own_home).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
-        ScriptState { loader, rt: None, off, trace, aids, due_scratch: Vec::new(), sent_ref_changes: HashSet::new(), ref_change_takers: HashMap::new(), aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), walks_scratch: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), console_out_scratch: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
+        ScriptState { loader, rt: None, off, trace, aids, due_scratch: Vec::new(), marked_scratch: Vec::new(), sent_ref_changes: HashSet::new(), ref_change_takers: HashMap::new(), aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), walks_scratch: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), console_out_scratch: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
     }
 
     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
@@ -986,9 +988,13 @@ impl Runtime {
     }
 
     /// References newly marked for delete (no trace event for it).
-    fn newly_marked(&mut self) -> Vec<FormId> {
-        let now: Vec<FormId> = self.game.extra.iter().filter(|(_, e)| e.marked_for_delete).map(|(r, _)| *r).collect();
-        now.into_iter().filter(|r| self.marked.insert(*r)).collect()
+    fn newly_marked(&mut self, out: &mut Vec<FormId>) {
+        out.clear();
+        for (reference, extra) in &self.game.extra {
+            if extra.marked_for_delete && self.marked.insert(*reference) {
+                out.push(*reference);
+            }
+        }
     }
 
     /// The player picks button `index` of the perks' choice list: a perk's choice runs
@@ -2560,7 +2566,8 @@ pub(crate) fn run_scripts(
     // (`--menu-pause original`), so MenuMode scripts and a conversation's lines go on.
     let dt = time.delta_secs_f64();
     let t0 = Instant::now();
-    let mut marked = Vec::new();
+    let mut marked = std::mem::take(&mut st.marked_scratch);
+    marked.clear();
     // EnableLoadingMenu this frame (`fnv_game::functions::ui::enable_loading_menu`).
     let mut loading_menu = false;
     let mut aid_lines = Vec::new();
@@ -2712,7 +2719,7 @@ pub(crate) fn run_scripts(
         rt.talk_when_awake();
         rt.finish_answer();
         rt.snapshot_inventory();
-        marked = rt.newly_marked();
+        rt.newly_marked(&mut marked);
         loading_menu = std::mem::take(&mut rt.game.ui.loading_menu);
     });
     due.clear();
@@ -2771,11 +2778,13 @@ pub(crate) fn run_scripts(
         info!("script: {} fades {} for MoveToMarkerWithFade", rt.game.data.name(r), if fade_in { "in after its move" } else { "out before its move" });
         effects.push(ScriptEffect::Fade { form_id: r.0, fade_in });
     }
-    for r in marked {
+    for &r in &marked {
         info!("script: {r} marked for delete");
         effects.push(ScriptEffect::RefChanged(r.0));
         effects.extend(ctx.enable_children(r).into_iter().map(|c| ScriptEffect::RefChanged(c.0)));
     }
+    marked.clear();
+    st.marked_scratch = marked;
     let t = secs(rt.started);
     let gt = rt.game.time;
     if let Some(log) = st.mod_log.as_mut() {
