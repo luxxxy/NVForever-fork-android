@@ -2728,7 +2728,7 @@ pub(crate) fn run_scripts(
     }
     // Effects of everything since the last frame (this frame's tick and any activation
     // by hand earlier in the frame).
-    let events = std::mem::take(&mut rt.game.events);
+    let mut events = std::mem::take(&mut rt.game.events);
     let skip = std::mem::take(&mut rt.skip);
     let corner_clear_at = rt.game.hud.take_corner_clear_event_index();
     let corner_cleared = rt.game.hud.take_corner_clear();
@@ -2818,6 +2818,11 @@ pub(crate) fn run_scripts(
             }
         }
     }
+    // Recycle the frame's event vector after its events have been processed. Any
+    // events generated while applying effects stay queued for the next script frame.
+    events.clear();
+    events.append(&mut rt.game.events);
+    rt.game.events = events;
     let feet = phys.player.as_ref().map(|c| c.feet);
     for e in effects {
         // The player's own trip through a door, not a script's MoveTo (`Loading::arriving`).
