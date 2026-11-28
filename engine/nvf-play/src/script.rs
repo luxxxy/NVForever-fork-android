@@ -227,6 +227,8 @@ pub struct ScriptState {
     pub off: Option<String>,
     trace: Option<TraceLog>,
     aids: Vec<TimedAid>,
+    /// Reusable output for timed script aids due this frame.
+    due_scratch: Vec<ScriptAid>,
     /// The timed aids were looked at in a frame the scripts ran
     /// ([`script_events::delay_late_aids`] then).
     aids_started: bool,
@@ -416,7 +418,7 @@ impl ScriptState {
         let write = (!unattended || own_home).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
-        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
+        ScriptState { loader, rt: None, off, trace, aids, due_scratch: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
     }
 
     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
@@ -2145,8 +2147,9 @@ impl Default for ClockScale {
 
 /// The test aids due now: timed ones, and gated ones `at` seconds after their stage was
 /// first seen done.
-fn due_aids(st: &mut ScriptState, now: f32) -> Vec<ScriptAid> {
-    let Some(rt) = st.rt.as_ref() else { return Vec::new() };
+fn due_aids(st: &mut ScriptState, now: f32, due: &mut Vec<ScriptAid>) {
+    due.clear();
+    let Some(rt) = st.rt.as_ref() else { return };
     // The first frame the scripts run: steps already due then (the script data took
     // long to load) keep their distances instead of all running in this frame.
     if !std::mem::replace(&mut st.aids_started, true) {
@@ -2179,7 +2182,6 @@ fn due_aids(st: &mut ScriptState, now: f32) -> Vec<ScriptAid> {
             true
         }
     });
-    due
 }
 
 /// Start the world aids' clock ([`crate::pause::WorldAidClock`]) in the first frame the
@@ -2490,7 +2492,11 @@ pub(crate) fn run_scripts(
     // The script steps are world aids (`crate::pause::WorldAidClock`): with
     // NVF_PLAY_AIDS_FROM_SCRIPTS they count on the clock [`start_world_aids`] starts,
     // and are moved as before when they start after the first step's time.
-    let mut due = time.world_secs().map_or_else(Vec::new, |w| due_aids(st, w));
+    let mut due = std::mem::take(&mut st.due_scratch);
+    due.clear();
+    if let Some(world_secs) = time.world_secs() {
+        due_aids(st, world_secs, &mut due);
+    }
     let used = std::mem::take(&mut st.used);
     let console = std::mem::take(&mut st.console);
     let mut console_out = Vec::new();
@@ -2648,6 +2654,7 @@ pub(crate) fn run_scripts(
                 "t": secs(rt.started), "gt": rt.game.time}));
         }
         due.clear();
+        st.due_scratch = due;
         with_ray_caster(&mut phys, &play.0, location.world, || {
             for c in &console {
                 console_out.push(crate::console::run_call(rt, c));
