@@ -426,7 +426,7 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
             EventKind::ItemAdded { to, item, count, silent: false } if *to == player => {
                 // Caps a script gave: their pick-up sound, as caps taken by hand
                 // [hypothesis: the original plays it; player report R-BR8PUBD2, #3095].
-                caps_sound |= *item == CAPS && !picked_up.contains(&CAPS);
+                caps_sound |= *item == CAPS && !caps_picked_up;
                 if i >= clear_before {
                     if let Some(&at) = added_indices.get(item) {
                         added[at].1 += count;
