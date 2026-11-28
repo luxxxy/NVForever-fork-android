@@ -231,6 +231,8 @@ pub struct ScriptState {
     due_scratch: Vec<ScriptAid>,
     /// Reusable list of references newly marked for delete this frame.
     marked_scratch: Vec<FormId>,
+    /// Reusable ordered set for console-moved references this frame.
+    console_turned_scratch: BTreeSet<FormId>,
     /// Per-frame indexes for script reference-change effects; retain their allocations.
     sent_ref_changes: HashSet<u32>,
     ref_change_takers: HashMap<u32, Option<u32>>,
@@ -427,7 +429,7 @@ impl ScriptState {
         let write = (!unattended || own_home).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
-        ScriptState { loader, rt: None, off, trace, aids, due_scratch: Vec::new(), marked_scratch: Vec::new(), sent_ref_changes: HashSet::new(), ref_change_takers: HashMap::new(), aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), walks_scratch: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), console_out_scratch: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
+        ScriptState { loader, rt: None, off, trace, aids, due_scratch: Vec::new(), marked_scratch: Vec::new(), console_turned_scratch: BTreeSet::new(), sent_ref_changes: HashSet::new(), ref_change_takers: HashMap::new(), aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), walks_scratch: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), console_out_scratch: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
     }
 
     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
@@ -2512,7 +2514,8 @@ pub(crate) fn run_scripts(
     let used = std::mem::take(&mut st.used);
     let console = std::mem::take(&mut st.console);
     // What the console's lines moved (SetPos ...): the tick clears `Game::turned` first.
-    let mut console_turned: BTreeSet<FormId> = BTreeSet::new();
+    let mut console_turned = std::mem::take(&mut st.console_turned_scratch);
+    console_turned.clear();
     // A script's menu or box left open by an unattended run: answered with OK / Done.
     let on_screen = st.rt.as_ref().and_then(|rt| {
         let m = rt.game.menu.filter(|&m| is_script_menu(m))?;
@@ -2765,6 +2768,8 @@ pub(crate) fn run_scripts(
     for r in rt.game.turned.union(&console_turned) {
         repose.write(crate::RefRepose { form_id: r.0 });
     }
+    console_turned.clear();
+    st.console_turned_scratch = console_turned;
     for r in late {
         info!("script: {} disabled after its fade", rt.game.data.name(r));
         effects.push(ScriptEffect::RefChanged(r.0));
