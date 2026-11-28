@@ -280,15 +280,15 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
             out.push(ScriptEffect::Notify(note));
         }
     };
-    // Objectives this batch shows, by quest: the game's state already has them, so
-    // whether a quest was listed before is asked without them.
-    let shown = |q: FormId| -> Vec<i32> {
-        let on = |e: &Event| match e.kind {
-            EventKind::ObjectiveDisplayed { quest, index, on: true } if quest == q => Some(index),
-            _ => None,
-        };
-        events.iter().filter_map(on).collect()
-    };
+    // Objectives this batch shows, grouped once by quest. The old per-objective
+    // scan rebuilt the same Vec for every displayed objective, making busy quest batches
+    // quadratic in event count and repeatedly allocating temporary vectors.
+    let mut shown_by_quest: BTreeMap<FormId, Vec<i32>> = BTreeMap::new();
+    for event in events {
+        if let EventKind::ObjectiveDisplayed { quest, index, on: true } = event.kind {
+            shown_by_quest.entry(quest).or_default().push(index);
+        }
+    }
     // Items the player picked up by an activation in this batch (by hand or by a
     // script's Activate): `crate::world_sounds` sounds those pick-ups itself.
     let picked_up: BTreeSet<FormId> = events
@@ -404,7 +404,7 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
             EventKind::ObjectiveDisplayed { quest, index, on: true } => {
                 let Some(text) = ctx.objective_text(*quest, *index).filter(|t| !t.trim().is_empty()) else { continue };
                 let Some(name) = ctx.quest_title(*quest).filter(|n| !n.trim().is_empty()) else { continue };
-                if announced.insert(*quest) && !ctx.quest_listed(*quest, &shown(*quest)) {
+                if announced.insert(*quest) && !ctx.quest_listed(*quest, shown_by_quest.get(quest).map_or(&[], Vec::as_slice)) {
                     out.push(ScriptEffect::Quest(QuestNotice::Added(name)));
                 }
                 out.push(ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: quest.0, text, completed: false }])));
