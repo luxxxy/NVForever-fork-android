@@ -245,6 +245,8 @@ pub struct ScriptState {
     on_screen: Option<(u16, Option<FormId>, f32)>,
     /// `walk:` test aids due: where to put the player's feet.
     walks: Vec<(String, [f32; 3])>,
+    /// Reusable collection buffer for walk test-aid output.
+    walks_scratch: Vec<(String, [f32; 3])>,
     new_game: bool,
     /// What a new game starts with (`crate::game_start`, the INI's `[General]`).
     start: GameStart,
@@ -255,6 +257,8 @@ pub struct ScriptState {
     pub console: Vec<crate::console::ConsoleCall>,
     /// What the script frame answered to them.
     pub console_out: Vec<crate::console::ConsoleReply>,
+    /// Reusable collection buffer for console replies before they are queued.
+    console_out_scratch: Vec<crate::console::ConsoleReply>,
     /// Test aid `NVF_PLAY_TEST_QUERIES`: the extender lab's query job (`crate::query_job`).
     pub query_job: Option<crate::query_job::QueryJob>,
     /// A save to restore when the runtime is made (`crate::save`, nvforever `--load`).
@@ -421,7 +425,7 @@ impl ScriptState {
         let write = (!unattended || own_home).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
-        ScriptState { loader, rt: None, off, trace, aids, due_scratch: Vec::new(), sent_ref_changes: HashSet::new(), ref_change_takers: HashMap::new(), aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
+        ScriptState { loader, rt: None, off, trace, aids, due_scratch: Vec::new(), sent_ref_changes: HashSet::new(), ref_change_takers: HashMap::new(), aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), walks_scratch: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), console_out_scratch: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
     }
 
     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
@@ -2501,7 +2505,6 @@ pub(crate) fn run_scripts(
     }
     let used = std::mem::take(&mut st.used);
     let console = std::mem::take(&mut st.console);
-    let mut console_out = Vec::new();
     // What the console's lines moved (SetPos ...): the tick clears `Game::turned` first.
     let mut console_turned: BTreeSet<FormId> = BTreeSet::new();
     // A script's menu or box left open by an unattended run: answered with OK / Done.
@@ -2540,6 +2543,8 @@ pub(crate) fn run_scripts(
         st.query_job = query_job;
         return;
     };
+    let mut console_out = std::mem::take(&mut st.console_out_scratch);
+    console_out.clear();
     // Loading-screen time does not count [observed: layer5-captures.md §8.3 e]: the
     // runtime runs no script under a loading screen (`game.loading`): here, the two
     // frames after the player's place changed (the destination loads on the spot in one
@@ -2559,7 +2564,8 @@ pub(crate) fn run_scripts(
     // EnableLoadingMenu this frame (`fnv_game::functions::ui::enable_loading_menu`).
     let mut loading_menu = false;
     let mut aid_lines = Vec::new();
-    let mut walks = Vec::new();
+    let mut walks = std::mem::take(&mut st.walks_scratch);
+    walks.clear();
     // Apply any pre-`run_scripts` `ClearMessageQueue` (e.g. `PlaySet::Activation` or
     // dialogue result scripts) to `CornerMessages` without discarding the `Game::events`
     // watermark, and sync `corner.total()` when no undrained events are pending [design].
@@ -2711,8 +2717,10 @@ pub(crate) fn run_scripts(
     });
     due.clear();
     st.due_scratch = due;
-    st.walks.extend(walks);
-    st.console_out.extend(console_out);
+    st.walks.append(&mut walks);
+    st.walks_scratch = walks;
+    st.console_out.append(&mut console_out);
+    st.console_out_scratch = console_out;
     st.query_job = query_job;
     for m in rt.game.take_answered_boxes() {
         info!("--no-messages: answered message box {m} without opening it");
@@ -3198,7 +3206,7 @@ impl ScriptState {
             choices_passed: None,
             activate_pick: None,
         };
-        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), due_scratch: Vec::new(), sent_ref_changes: HashSet::new(), ref_change_takers: HashMap::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, pending_game: None, held: false, mod_log: None }
+        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), due_scratch: Vec::new(), sent_ref_changes: HashSet::new(), ref_change_takers: HashMap::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), walks_scratch: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, pending_game: None, held: false, mod_log: None }
     }
 
     /// The player answered the open menu: it closes after this frame's scripts.
