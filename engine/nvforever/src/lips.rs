@@ -832,10 +832,28 @@ fn drive(
     // Switched off while a face moves (the settings page): no response counts as said, so
     // the faces ease out and are let go.
     let mut spoken = std::mem::take(&mut st.spoken_scratch);
-    spoken.clear();
+    let mut spoken_len = 0;
     if st.enabled {
-        spoken.extend(voice.spoken().filter_map(|s| Some((s.speaker, s.path?.to_string(), s.started_at, s.ends_at, s.held_secs, s.info, s.response))));
+        for s in voice.spoken() {
+            let Some(path) = s.path else { continue };
+            if let Some(slot) = spoken.get_mut(spoken_len) {
+                // Reuse each path's String allocation across frames instead of dropping
+                // every path on clear() and allocating it again on the next update.
+                slot.0 = s.speaker;
+                slot.1.clear();
+                slot.1.push_str(path);
+                slot.2 = s.started_at;
+                slot.3 = s.ends_at;
+                slot.4 = s.held_secs;
+                slot.5 = s.info;
+                slot.6 = s.response;
+            } else {
+                spoken.push((s.speaker, path.to_string(), s.started_at, s.ends_at, s.held_secs, s.info, s.response));
+            }
+            spoken_len += 1;
+        }
     }
+    spoken.truncate(spoken_len);
     st.spoken_by_speaker.clear();
     for (index, (speaker, ..)) in spoken.iter().enumerate() {
         // Preserve the previous `.find()` behavior if the voice source ever reports
