@@ -335,7 +335,7 @@ pub fn drive(
             (true, true) => StartAt::After(now - asked),
         };
         start(&mut commands, root, &mut rig, r.group, i, from, mats.map(|m| m.into_inner()), game);
-        started.insert(root);
+        scratch.started.insert(root);
         st.stats.shown_when_drawn += 1;
         if from == StartAt::End {
             game.anims.set_playing(r.on, None);
@@ -375,7 +375,7 @@ pub fn drive(
         let group = r.name.clone().unwrap_or_else(|| format!("code {}", r.group));
         *st.stats.by_group.entry(group.clone()).or_default() += 1;
         let fresh = st.logged.insert(r.on.0, (r.group, r.start.flag())) != Some((r.group, r.start.flag()));
-        let Some(&e) = by_ref.get(&r.on.0) else {
+        let Some(&e) = scratch.by_ref.get(&r.on.0) else {
             st.stats.not_drawn += 1;
             if fresh {
                 info!("playgroup: {who} plays {group} (flag {}): not drawn, shown when it is", r.start.flag());
@@ -417,7 +417,7 @@ pub fn drive(
             continue;
         }
         start(&mut commands, root, &mut rig, r.group, i, StartAt::Start, mats.map(|m| m.into_inner()), game);
-        started.insert(root);
+        scratch.started.insert(root);
         st.stats.started += 1;
         if fresh {
             info!("playgroup: {who} plays {desc}, flag {}", r.start.flag());
