@@ -1310,6 +1310,20 @@ mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
 
+    #[test]
+    fn subtree_ends_cover_each_depth_first_branch() {
+        let tree = [
+            (Entity::from_raw_u32(1), None),
+            (Entity::from_raw_u32(2), Some(0)),
+            (Entity::from_raw_u32(3), Some(1)),
+            (Entity::from_raw_u32(4), Some(1)),
+            (Entity::from_raw_u32(5), Some(0)),
+            (Entity::from_raw_u32(6), None),
+            (Entity::from_raw_u32(7), Some(5)),
+        ];
+        assert_eq!(subtree_ends(&tree), vec![5, 4, 3, 4, 5, 7, 7]);
+    }
+
     /// The light in the air draws solid cores of some shapes (solid_cores.rs, #3032), loose
     /// entities of their own: switching it on and off leaves the shapes' components (their
     /// archetype) and children, the reference's root, the node walk and a dropped item's flat
