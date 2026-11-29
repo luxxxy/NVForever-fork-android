@@ -81,6 +81,8 @@ struct Memory {
 
     edits_rest: Vec<(ModelView, SceneEdit, Option<Entity>)>,
     made_now: HashMap<Entity, Handle<NifMaterial>>,
+    /// Reused key snapshot for applying held transforms without allocating each frame.
+    held_keys: Vec<(u32, ModelView, String)>,
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -752,7 +754,7 @@ fn mirror_game(
         logged, held, bound_held, pending_held, edit_order, tables, materials,
         alpha_props, stencil_props, owned, attachment_materials, attachment_alpha,
         attachment_stencil, props, files, watched, seen_watched, wanted,
-        wanted_names, wanted_refs, edits_rest, made_now,
+        wanted_names, wanted_refs, edits_rest, made_now, held_keys,
     } = mem;
     game.scene.use_separate_player_models();
     let edits = game.scene.take_targeted_edits();
@@ -1046,12 +1048,14 @@ fn mirror_game(
         }
     }
     // The held transforms, over this frame's pose.
-    let keys: Vec<(u32, ModelView, String)> = held.keys().cloned().collect();
-    for (r, view, node) in keys {
+    held_keys.clear();
+    held_keys.extend(held.keys().cloned());
+    for key in held_keys.iter() {
+        let (r, view, node) = (key.0, key.1, &key.2);
         let Some(root) = index.root_of(r, view) else { continue };
         let rig = index.rig_names(r, view);
-        let h = held[&(r, view, node.clone())];
-        apply_held(root, &node, h, &mut nodes, &rig);
+        let Some(&h) = held.get(key) else { continue };
+        apply_held(root, node, h, &mut nodes, &rig);
     }
     // Name-based startup holds acquire a model as soon as it exists. They may
     // wait for a late child only in that model, then become concrete node holds.
