@@ -593,7 +593,7 @@ pub fn prepare_windows(
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
                 render_device.configure_surface(surface, &surface_data.configuration);
-                let frame = match surface.get_current_texture() {
+                let frame = match timed_get_current_texture(surface) {
                     wgpu::CurrentSurfaceTexture::Success(surface_texture)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(surface_texture) => surface_texture,
                     variant => {
