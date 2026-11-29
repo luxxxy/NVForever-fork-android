@@ -344,7 +344,7 @@ struct Status {
     commanded: f32,
     touched: BTreeSet<u32>,
     touched_terrain: bool,
-    last: Option<CharacterStep>,
+    last_sliding: bool,
     waiting_frames: u32,
 }
 
@@ -364,7 +364,7 @@ impl Status {
                 Owner::Character { .. } | Owner::Actor { .. } => {}
             }
         }
-        self.last = Some(s.clone());
+        self.last_sliding = s.sliding;
     }
 }
 
@@ -2007,7 +2007,7 @@ fn log_status(time: Res<Time>, phys: Res<PhysState>, player: Res<Player>, mut st
         s.steps,
         s.grounded_steps,
         s.steps,
-        s.last.as_ref().is_some_and(|l| l.sliding),
+        s.last_sliding,
         s.moved / s.elapsed,
         s.commanded / s.elapsed,
         if s.touched_terrain { " terrain" } else { "" },
