@@ -2573,6 +2573,8 @@ pub(crate) fn run_scripts(
     marked.clear();
     // EnableLoadingMenu this frame (`fnv_game::functions::ui::enable_loading_menu`).
     let mut loading_menu = false;
+    // Aid trace records are only consumed when script tracing is enabled.
+    let trace_aids = st.trace.is_some();
     let mut aid_lines = Vec::new();
     let mut walks = std::mem::take(&mut st.walks_scratch);
     walks.clear();
@@ -2669,8 +2671,10 @@ pub(crate) fn run_scripts(
                 Ok(()) => info!("test aid: script {a:?}"),
                 Err(e) => warn!("test aid: script {a:?}: {e}"),
             }
-            aid_lines.push(serde_json::json!({"kind": "aid", "frame": rt.game.frame, "op": format!("{a:?}"), "error": r.err(),
-                "t": secs(rt.started), "gt": rt.game.time}));
+            if trace_aids {
+                aid_lines.push(serde_json::json!({"kind": "aid", "frame": rt.game.frame, "op": format!("{a:?}"), "error": r.err(),
+                    "t": secs(rt.started), "gt": rt.game.time}));
+            }
         }
         with_ray_caster(&mut phys, &play.0, location.world, || {
             for c in &console {
