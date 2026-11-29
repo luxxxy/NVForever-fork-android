@@ -76,7 +76,9 @@ struct Memory {
     watched: Vec<FormId>,
     seen_watched: HashSet<u32>,
     wanted: Vec<(FormId, String)>,
+    wanted_names: Vec<String>,
     wanted_refs: HashSet<u32>,
+
     edits_rest: Vec<(ModelView, SceneEdit, Option<Entity>)>,
     made_now: HashMap<Entity, Handle<NifMaterial>>,
 }
@@ -750,7 +752,7 @@ fn mirror_game(
         logged, held, bound_held, pending_held, edit_order, tables, materials,
         alpha_props, stencil_props, owned, attachment_materials, attachment_alpha,
         attachment_stencil, props, files, watched, seen_watched, wanted,
-        wanted_refs, edits_rest, made_now,
+        wanted_names, wanted_refs, edits_rest, made_now,
     } = mem;
     game.scene.use_separate_player_models();
     let edits = game.scene.take_targeted_edits();
@@ -768,8 +770,14 @@ fn mirror_game(
             }
         }
     }
-    wanted.clear();
-    wanted.extend(game.scene.wanted_vertices().cloned());
+    // Recycle the owned node-name strings: wanted vertices persist across frames, so
+    // cloning every name into a fresh String each frame needlessly allocates.
+    wanted_names.extend(wanted.drain(..).map(|(_, node)| node));
+    for (r, node) in game.scene.wanted_vertices() {
+        let mut name = wanted_names.pop().unwrap_or_default();
+        name.clone_from(node);
+        wanted.push((*r, name));
+    }
     wanted_refs.clear();
     wanted_refs.reserve(
         edits.len() + held.len() + pending_held.len() + bound_held.len() + watched.len() + wanted.len(),
@@ -1254,6 +1262,7 @@ fn mirror_game(
                 _ => None,
             });
         game.scene.set_vertices(r, &node, verts);
+        wanted_names.push(node);
     }
 }
 
