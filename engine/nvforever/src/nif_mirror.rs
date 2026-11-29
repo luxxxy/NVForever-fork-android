@@ -191,23 +191,34 @@ fn property_table(data: &GameData, model: &str) -> HashMap<String, Props> {
 
 /// The world-space bounding sphere of `node` and what lies under it: of its shapes'
 /// boxes, or the node's own place (radius 0) without any.
-fn node_bound(at: usize, tree: &[(Entity, Option<usize>)], globals: &Query<&GlobalTransform>, boxes: &Query<&Aabb>) -> Option<[f32; 4]> {
+/// End-exclusive subtree ranges for a depth-first, parent-indexed node walk.
+/// Every node's descendants are contiguous, so bounds can visit only its own subtree.
+fn subtree_ends(tree: &[(Entity, Option<usize>)]) -> Vec<usize> {
+    let mut ends = vec![tree.len(); tree.len()];
+    let mut ancestors: Vec<usize> = Vec::new();
+    for (index, (_, parent)) in tree.iter().enumerate() {
+        while ancestors.last().copied() != *parent {
+            let Some(closed) = ancestors.pop() else { break };
+            ends[closed] = index;
+        }
+        ancestors.push(index);
+    }
+    for closed in ancestors {
+        ends[closed] = tree.len();
+    }
+    ends
+}
+
+fn node_bound(
+    at: usize,
+    end: usize,
+    tree: &[(Entity, Option<usize>)],
+    globals: &Query<&GlobalTransform>,
+    boxes: &Query<&Aabb>,
+) -> Option<[f32; 4]> {
     // First pass finds the enclosing AABB without allocating a temporary sphere list.
     let mut bounds: Option<(Vec3, Vec3)> = None;
-    for (k, (e, _)) in tree.iter().enumerate() {
-        // k under `at` (or `at` itself).
-        let mut up = Some(k);
-        let mut under = false;
-        while let Some(i) = up {
-            if i == at {
-                under = true;
-                break;
-            }
-            up = tree[i].1;
-        }
-        if !under {
-            continue;
-        }
+    for (e, _) in &tree[at..end] {
         if let (Ok(b), Ok(g)) = (boxes.get(*e), globals.get(*e)) {
             let centre = g.transform_point(Vec3::from(b.center));
             let scale = g.compute_transform().scale.abs().max_element();
@@ -225,19 +236,7 @@ fn node_bound(at: usize, tree: &[(Entity, Option<usize>)], globals: &Query<&Glob
         let mid = (lo + hi) / 2.0;
         // Second pass preserves the previous tight enclosing-sphere calculation.
         let mut radius = 0.0f32;
-        for (k, (e, _)) in tree.iter().enumerate() {
-            let mut up = Some(k);
-            let mut under = false;
-            while let Some(i) = up {
-                if i == at {
-                    under = true;
-                    break;
-                }
-                up = tree[i].1;
-            }
-            if !under {
-                continue;
-            }
+        for (e, _) in &tree[at..end] {
             if let (Ok(b), Ok(g)) = (boxes.get(*e), globals.get(*e)) {
                 let sphere_centre = g.transform_point(Vec3::from(b.center));
                 let scale = g.compute_transform().scale.abs().max_element();
@@ -1176,6 +1175,7 @@ fn mirror_game(
                 .map(|p| crate::particles::placed_systems(p, r.0).into_iter().map(|d| (d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d))).collect())
                 .unwrap_or_default() };
             let walked = walk(root, &nodes, &rig);
+            let walked_subtree_ends = subtree_ends(&walked);
             let mut attached_emitters: HashMap<Entity, Vec<EmitterSummary>> = HashMap::new();
             if let Some(p) = particles.as_deref_mut() {
                 for &(e, _) in &walked {
@@ -1237,7 +1237,7 @@ fn mirror_game(
                     } else {
                         systems.iter().find(|(n, o, _)| n.eq_ignore_ascii_case(&base) || o.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(&base))).map(|s| s.2)
                     };
-                    let info = NodeInfo { identity: Some(SceneIdentity { model: root.to_bits(), node: e.to_bits() }), bound: node_bound(k, &walked, &globals, &boxes), emitter, alpha, stencil };
+                    let info = NodeInfo { identity: Some(SceneIdentity { model: root.to_bits(), node: e.to_bits() }), bound: node_bound(k, walked_subtree_ends[k], &walked, &globals, &boxes), emitter, alpha, stencil };
                     Some(SceneNode {
                         name: shown,
                         parent,
