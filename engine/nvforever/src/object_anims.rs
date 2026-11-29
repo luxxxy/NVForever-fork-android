@@ -165,6 +165,14 @@ pub struct ObjectSound {
     pub key: String,
 }
 
+/// Reusable lookup sets built only when animation requests or resets need them.
+#[derive(Default)]
+struct ObjectAnimScratch {
+    by_ref: HashMap<u32, Entity>,
+    drawn_actors: std::collections::HashSet<u32>,
+    started: std::collections::HashSet<Entity>,
+}
+
 #[derive(Resource, Default)]
 pub struct ObjectAnims {
     /// Requests for objects not drawn, shown when they are, with the time they were made
@@ -262,6 +270,7 @@ pub fn drive(
     mut for_actors: ResMut<ActorGroups>,
     time: Res<Time>,
     mut seen: Local<std::collections::HashSet<Entity>>,
+    mut scratch: Local<ObjectAnimScratch>,
 ) {
     let st = &mut *st;
     let now = time.elapsed_secs();
@@ -273,14 +282,20 @@ pub fn drive(
     // and resets, so most frames build neither (#1994: they were built every frame over
     // every rig).
     let busy = !requests.is_empty() || !game.anims.resets.is_empty();
-    let by_ref: HashMap<u32, Entity> = if busy { rigs.iter().map(|(e, r, ..)| (r.form_id, e)).collect() } else { HashMap::new() };
-    let drawn_actors: std::collections::HashSet<u32> = if requests.is_empty() { Default::default() } else { actors.iter().map(|a| a.reference).collect() };
+    scratch.by_ref.clear();
+    if busy {
+        scratch.by_ref.extend(rigs.iter().map(|(e, r, ..)| (r.form_id, e)));
+    }
+    scratch.drawn_actors.clear();
+    if !requests.is_empty() {
+        scratch.drawn_actors.extend(actors.iter().map(|a| a.reference));
+    }
     let is_actor = |r: FormId| {
-        drawn_actors.contains(&r.0)
+        scratch.drawn_actors.contains(&r.0)
             || sim.as_deref().and_then(|s| s.refs.refs.get(&r).and_then(|p| s.forms.sig(p.base))).is_some_and(|b| &b == b"NPC_" || &b == b"CREA")
     };
     // Rigs started this frame: their new clip is on them from the next frame.
-    let mut started: std::collections::HashSet<Entity> = std::collections::HashSet::new();
+    scratch.started.clear();
 
     // Objects drawn since they were last looked at here that a script asked for while
     // they were not, or asked of before (drawn again after a load or streaming). Not
@@ -303,7 +318,7 @@ pub fn drive(
             let once = rig.clip(i).is_some_and(|c| c.cycle_type == CLAMP);
             let from = if once { StartAt::End } else { StartAt::Start };
             start(&mut commands, root, &mut rig, group, i, from, mats.map(|m| m.into_inner()), game);
-            started.insert(root);
+            scratch.started.insert(root);
             st.stats.restored += 1;
             if !once {
                 game.anims.set_playing(FormId(rig.form_id), Some(group));
@@ -339,7 +354,7 @@ pub fn drive(
         st.waiting.remove(&on.0);
         st.logged.remove(&on.0);
         st.stats.resets += 1;
-        let drawn = by_ref.get(&on.0).and_then(|&e| rigs.get_mut(e).ok());
+        let drawn = scratch.by_ref.get(&on.0).and_then(|&e| rigs.get_mut(e).ok());
         if let Some((root, mut rig, ..)) = drawn {
             rig.current = None;
             rig.next = None;
@@ -350,7 +365,7 @@ pub fn drive(
     }
 
     for r in requests {
-        if is_actor(r.on) && !by_ref.contains_key(&r.on.0) {
+        if is_actor(r.on) && !scratch.by_ref.contains_key(&r.on.0) {
             st.stats.to_actors += 1;
             for_actors.queue.push(r);
             continue;
@@ -413,7 +428,7 @@ pub fn drive(
 
     // Ends, queued groups, live frequency overrides, and sound keys.
     for (root, mut rig, playing, mats, at) in &mut rigs {
-        if started.contains(&root) {
+        if scratch.started.contains(&root) {
             continue;
         }
         let Some(p_ref) = playing.as_deref() else { continue };
