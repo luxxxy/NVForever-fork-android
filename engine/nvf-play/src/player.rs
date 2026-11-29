@@ -1464,12 +1464,18 @@ fn interior_net(
 /// it is put back on the ground (logged as a warning).
 const FELL_THROUGH: f32 = 1000.0;
 
+/// Reusable NPC movement plan produced before applying each fixed-step batch.
+type NpcMovementPlan = (bool, fnv_phys::CharacterStep, fnv_phys::Push);
+
+/// Per-system scratch buffers retained between frames.
+type MovementScratch = (Vec<[f32; 2]>, Vec<crate::blocking::Push>, Vec<NpcMovementPlan>);
+
 /// Fixed steps of the character for the frame's time; the camera's feet between the last
 /// two.
 #[allow(clippy::too_many_arguments)]
 fn step(
     mut stroke_time: Local<f32>,
-    mut movement_scratch: Local<(Vec<[f32; 2]>, Vec<crate::blocking::Push>, Vec<(bool, fnv_phys::CharacterStep, fnv_phys::Push)>)>,
+    mut movement_scratch: Local<MovementScratch>,
     time: Res<Time>,
     state: Res<State<PlayState>>,
     d: Res<PlayWorld>,
