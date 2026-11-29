@@ -295,7 +295,9 @@ pub fn drive(
     if !scratch.requests.is_empty() {
         scratch.drawn_actors.extend(actors.iter().map(|a| a.reference));
     }
-    let drawn_actors = &scratch.drawn_actors;
+    // Move the lookup set out temporarily so the predicate does not keep an
+    // immutable borrow of the scratch struct alive while its other buffers are drained.
+    let drawn_actors = std::mem::take(&mut scratch.drawn_actors);
     let is_actor = |r: FormId| {
         drawn_actors.contains(&r.0)
             || sim.as_deref().and_then(|s| s.refs.refs.get(&r).and_then(|p| s.forms.sig(p.base))).is_some_and(|b| &b == b"NPC_" || &b == b"CREA")
@@ -429,6 +431,9 @@ pub fn drive(
             info!("playgroup: {who} plays {desc}, flag {}", r.start.flag());
         }
     }
+
+    drop(is_actor);
+    scratch.drawn_actors = drawn_actors;
 
     let has_freq_overrides = game.has_anim_frequencies();
 
