@@ -796,6 +796,7 @@ fn report(
     mut last: Local<Option<Instant>>,
     loading: Option<Res<nvf_play::loading::Loading>>,
     mut pipelines_before: Local<u64>,
+    mut swapchain_before: Local<(u64, u64, u64, u64)>,
     (diagnostics, mut changes): (Res<bevy::diagnostic::DiagnosticsStore>, ResMut<AssetChanges>),
     (suns, visibles): (
         Query<(Entity, &bevy::camera::visibility::CascadesVisibleEntities), With<DirectionalLight>>,
@@ -838,6 +839,17 @@ fn report(
     }
     let totals = TOTALS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
     let frames = w.frames.max(1) as f64;
+    // Separate actual swapchain acquire/present waits from the wider render-system span.
+    // These counters are already maintained by Bevy's Android/Vulkan window path.
+    let swapchain = bevy::render::view::window::SWAPCHAIN_WAITS.totals();
+    let present_ms = swapchain.0.saturating_sub(swapchain_before.0) as f64 / 1e6 / frames;
+    let present_calls = swapchain.1.saturating_sub(swapchain_before.1);
+    let acquire_ms = swapchain.2.saturating_sub(swapchain_before.2) as f64 / 1e6 / frames;
+    let acquire_calls = swapchain.3.saturating_sub(swapchain_before.3);
+    *swapchain_before = swapchain;
+    info!(
+        "profile swapchain: present {present_ms:.2} ms/frame ({present_calls} calls), acquire {acquire_ms:.2} ms/frame ({acquire_calls} calls)"
+    );
     let cpu = process_cpu_secs();
     let cpu_ms = cpu.zip(w.cpu_at).map(|(now, at)| (now - at) * 1000.0 / frames);
     let text = line(w.since, w.frames, w.frame_secs, &totals, frames);
