@@ -295,8 +295,12 @@ pub fn drive(
     if !scratch.requests.is_empty() {
         scratch.drawn_actors.extend(actors.iter().map(|a| a.reference));
     }
-    // Move the lookup set out temporarily so the predicate does not keep an
-    // immutable borrow of the scratch struct alive while its other buffers are drained.
+    // Keep the scratch struct out of the processing loops: draining a field while
+    // reading another field through the same Local borrow prevents field splitting.
+    // These moves retain each Vec/HashMap allocation and are restored below.
+    let mut requests = std::mem::take(&mut scratch.requests);
+    let mut resets = std::mem::take(&mut scratch.resets);
+    let by_ref = std::mem::take(&mut scratch.by_ref);
     let drawn_actors = std::mem::take(&mut scratch.drawn_actors);
     let is_actor = |r: FormId| {
         drawn_actors.contains(&r.0)
@@ -358,11 +362,11 @@ pub fn drive(
 
     // Reset3DState: the group stops where it is and nothing waits to be shown (a request
     // made after the reset, in the same frame, still plays below).
-    for on in scratch.resets.drain(..) {
+    for on in resets.drain(..) {
         st.waiting.remove(&on.0);
         st.logged.remove(&on.0);
         st.stats.resets += 1;
-        let drawn = scratch.by_ref.get(&on.0).and_then(|&e| rigs.get_mut(e).ok());
+        let drawn = by_ref.get(&on.0).and_then(|&e| rigs.get_mut(e).ok());
         if let Some((root, mut rig, ..)) = drawn {
             rig.current = None;
             rig.next = None;
@@ -372,8 +376,8 @@ pub fn drive(
         info!("playgroup: {} reset (Reset3DState)", game.data.name(on));
     }
 
-    for r in scratch.requests.drain(..) {
-        if is_actor(r.on) && !scratch.by_ref.contains_key(&r.on.0) {
+    for r in requests.drain(..) {
+        if is_actor(r.on) && !by_ref.contains_key(&r.on.0) {
             st.stats.to_actors += 1;
             for_actors.queue.push(r);
             continue;
@@ -383,7 +387,7 @@ pub fn drive(
         let group = r.name.clone().unwrap_or_else(|| format!("code {}", r.group));
         *st.stats.by_group.entry(group.clone()).or_default() += 1;
         let fresh = st.logged.insert(r.on.0, (r.group, r.start.flag())) != Some((r.group, r.start.flag()));
-        let Some(&e) = scratch.by_ref.get(&r.on.0) else {
+        let Some(&e) = by_ref.get(&r.on.0) else {
             st.stats.not_drawn += 1;
             if fresh {
                 info!("playgroup: {who} plays {group} (flag {}): not drawn, shown when it is", r.start.flag());
@@ -497,6 +501,12 @@ pub fn drive(
                 rig.freq_overridden = overridden;
             }
         }
+    }
+    drop(is_actor);
+    scratch.requests = requests;
+    scratch.resets = resets;
+    scratch.by_ref = by_ref;
+    scratch.drawn_actors = drawn_actors;
     }
 }
 
