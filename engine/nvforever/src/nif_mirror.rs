@@ -192,7 +192,8 @@ fn property_table(data: &GameData, model: &str) -> HashMap<String, Props> {
 /// The world-space bounding sphere of `node` and what lies under it: of its shapes'
 /// boxes, or the node's own place (radius 0) without any.
 fn node_bound(at: usize, tree: &[(Entity, Option<usize>)], globals: &Query<&GlobalTransform>, boxes: &Query<&Aabb>) -> Option<[f32; 4]> {
-    let mut spheres: Vec<(Vec3, f32)> = Vec::new();
+    // First pass finds the enclosing AABB without allocating a temporary sphere list.
+    let mut bounds: Option<(Vec3, Vec3)> = None;
     for (k, (e, _)) in tree.iter().enumerate() {
         // k under `at` (or `at` itself).
         let mut up = Some(k);
@@ -208,18 +209,45 @@ fn node_bound(at: usize, tree: &[(Entity, Option<usize>)], globals: &Query<&Glob
             continue;
         }
         if let (Ok(b), Ok(g)) = (boxes.get(*e), globals.get(*e)) {
-            let c = g.transform_point(Vec3::from(b.center));
-            let s = g.compute_transform().scale.abs().max_element();
-            spheres.push((c, Vec3::from(b.half_extents).length() * s));
+            let centre = g.transform_point(Vec3::from(b.center));
+            let scale = g.compute_transform().scale.abs().max_element();
+            let radius = Vec3::from(b.half_extents).length() * scale;
+            let lo = centre - radius;
+            let hi = centre + radius;
+            bounds = Some(match bounds {
+                Some((min, max)) => (min.min(lo), max.max(hi)),
+                None => (lo, hi),
+            });
         }
     }
     let own = globals.get(tree.get(at)?.0).ok()?.translation();
-    let (centre, radius) = if spheres.is_empty() {
-        (own, 0.0)
-    } else {
-        let (lo, hi) = spheres.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), (c, r)| (lo.min(*c - *r), hi.max(*c + *r)));
+    let (centre, radius) = if let Some((lo, hi)) = bounds {
         let mid = (lo + hi) / 2.0;
-        (mid, spheres.iter().map(|(c, r)| c.distance(mid) + r).fold(0.0, f32::max))
+        // Second pass preserves the previous tight enclosing-sphere calculation.
+        let mut radius = 0.0f32;
+        for (k, (e, _)) in tree.iter().enumerate() {
+            let mut up = Some(k);
+            let mut under = false;
+            while let Some(i) = up {
+                if i == at {
+                    under = true;
+                    break;
+                }
+                up = tree[i].1;
+            }
+            if !under {
+                continue;
+            }
+            if let (Ok(b), Ok(g)) = (boxes.get(*e), globals.get(*e)) {
+                let sphere_centre = g.transform_point(Vec3::from(b.center));
+                let scale = g.compute_transform().scale.abs().max_element();
+                let sphere_radius = Vec3::from(b.half_extents).length() * scale;
+                radius = radius.max(sphere_centre.distance(mid) + sphere_radius);
+            }
+        }
+        (mid, radius)
+    } else {
+        (own, 0.0)
     };
     let g = nvf_play::space::to_game(centre);
     Some([g[0], g[1], g[2], radius])
