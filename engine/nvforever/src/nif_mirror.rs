@@ -1199,7 +1199,7 @@ fn mirror_game(
             let walked_subtree_ends = subtree_ends_scratch.as_slice();
             let mut attached_emitters: HashMap<Entity, Vec<EmitterSummary>> = HashMap::new();
             if let Some(p) = particles.as_deref_mut() {
-                for &(e, _) in &walked {
+                for &(e, _) in walked {
                     if let Some(owner) = nodes.get(e).ok().and_then(|n| n.5).and_then(|a| a.emitter_owner) {
                         attached_emitters.entry(owner).or_insert_with(|| {
                             crate::particles::instance_systems(p, owner)
