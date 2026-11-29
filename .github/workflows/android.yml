@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - android/poco-m8-optimization
+      - android/phase-6-cpu-optimization
     paths:
       - 'android/**'
       - 'engine/nvf-android/**'
