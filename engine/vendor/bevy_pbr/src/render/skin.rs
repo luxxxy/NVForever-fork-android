@@ -305,11 +305,11 @@ pub fn extract_skins(
     if !changed_transforms.is_empty() {
         for (skin_entity, skin) in &skinned_meshes {
             extract_joints_for_skin(
-            skin_entity.into(),
-            skin,
-            skin_uniforms,
-            &changed_skinned_meshes,
-            &skinned_mesh_inverse_bindposes,
+                skin_entity.into(),
+                skin,
+                skin_uniforms,
+                &changed_skinned_meshes,
+                &skinned_mesh_inverse_bindposes,
                 &changed_transforms,
             );
         }
