@@ -437,6 +437,9 @@ pub fn drive(
     }
 
     drop(is_actor);
+    scratch.requests = requests;
+    scratch.resets = resets;
+    scratch.by_ref = by_ref;
     scratch.drawn_actors = drawn_actors;
 
     let has_freq_overrides = game.has_anim_frequencies();
@@ -501,12 +504,6 @@ pub fn drive(
                 rig.freq_overridden = overridden;
             }
         }
-    }
-    drop(is_actor);
-    scratch.requests = requests;
-    scratch.resets = resets;
-    scratch.by_ref = by_ref;
-    scratch.drawn_actors = drawn_actors;
     }
 }
 
