@@ -1469,7 +1469,7 @@ const FELL_THROUGH: f32 = 1000.0;
 #[allow(clippy::too_many_arguments)]
 fn step(
     mut stroke_time: Local<f32>,
-    mut movement_scratch: Local<(Vec<[f32; 2]>, Vec<crate::blocking::Push>)>,
+    mut movement_scratch: Local<(Vec<[f32; 2]>, Vec<crate::blocking::Push>, Vec<(bool, fnv_phys::CharacterStep, fnv_phys::Push)>)>,
     time: Res<Time>,
     state: Res<State<PlayState>>,
     d: Res<PlayWorld>,
@@ -1495,7 +1495,7 @@ fn step(
     }
     // Split the tuple borrow once: taking each field through Local separately makes the
     // borrow checker treat the second field as a second mutable borrow of the whole Local.
-    let (walking_scratch, pushes_scratch) = &mut *movement_scratch;
+    let (walking_scratch, pushes_scratch, plans_scratch) = &mut *movement_scratch;
     // Measuring: the frame's time, always, for the physics rate's guard (`PhysRate`); with
     // `--log-frame-times` each step's time and the counts too, into `PhysLoad`.
     let mut meter = crate::phys_load::Meter::start(load.as_deref_mut(), rate.as_deref_mut());
@@ -1515,7 +1515,7 @@ fn step(
         for _ in 0..n {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, walking_scratch, pushes_scratch, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, walking_scratch, pushes_scratch, plans_scratch, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1557,7 +1557,7 @@ fn step(
             // Not falling: no fall, landing or fall damage while it flies.
             c.grounded = true;
             c.ground_gap = Some(0.0);
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, walking_scratch, pushes_scratch, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, walking_scratch, pushes_scratch, plans_scratch, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1846,6 +1846,7 @@ fn move_npcs(
     world: &mut fnv_phys::PhysWorld,
     npcs: &mut std::collections::BTreeMap<u32, crate::phys::NpcBody>,
     walking: &[[f32; 2]],
+    plans: &mut Vec<(bool, fnv_phys::CharacterStep, fnv_phys::Push)>,
     mut falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
     dt: f32,
@@ -1861,18 +1862,21 @@ fn move_npcs(
     };
     // Small NPC sets are cheaper to walk twice than to allocate a temporary Vec of
     // mutable body references every fixed step. Keep the parallel path for larger sets.
-    let plans: Vec<_> = if npcs.len().min(walking.len()) < PARALLEL_MOVES {
-        npcs.iter_mut().zip(walking.iter().copied()).map(|((_, b), v)| plan(b, v)).collect()
+    // Keep the plan buffer across fixed steps; small NPC groups no longer allocate a
+    // fresh result Vec on every tick.
+    plans.clear();
+    if npcs.len().min(walking.len()) < PARALLEL_MOVES {
+        plans.extend(npcs.iter_mut().zip(walking.iter().copied()).map(|((_, b), v)| plan(b, v)));
     } else {
         let mut moving: Vec<(u32, &mut crate::phys::NpcBody, [f32; 2])> =
             npcs.iter_mut().zip(walking.iter().copied()).map(|((&id, b), v)| (id, b, v)).collect();
-        moving.par_chunk_map_mut(ComputeTaskPool::get(), MOVE_CHUNK, |_, chunk| {
+        plans.extend(moving.par_chunk_map_mut(ComputeTaskPool::get(), MOVE_CHUNK, |_, chunk| {
             chunk.iter_mut().map(|(_, b, v)| plan(b, *v)).collect::<Vec<_>>()
-        }).into_iter().flatten().collect()
-    };
+        }).into_iter().flatten());
+    }
     drop(plan_span);
     let _apply = info_span!("phys::npc_apply").entered();
-    for ((&id, b), (was_footing, s, push)) in npcs.iter_mut().zip(plans) {
+    for ((&id, b), (was_footing, s, push)) in npcs.iter_mut().zip(plans.drain(..)) {
         world.apply_move(&b.ch, push);
         let (f, from) = (b.ch.feet, b.prev_feet);
         b.lift.step(f[2] - from[2], (f[0] - from[0]).hypot(f[1] - from[1]), was_footing && crate::phys::step_lift::footing(&b.ch), dt);
@@ -1897,6 +1901,7 @@ fn step_npcs_alone(
     actor_block_radii: &std::collections::HashMap<u32, f32>,
     walking: &mut Vec<[f32; 2]>,
     pushes: &mut Vec<crate::blocking::Push>,
+    plans: &mut Vec<(bool, fnv_phys::CharacterStep, fnv_phys::Push)>,
     player: Option<([f32; 3], f32, f32)>,
     blocks: Option<&mut crate::blocking::ActorBlocks>,
     falls: Option<&mut crate::falls::Falls>,
@@ -1937,7 +1942,7 @@ fn step_npcs_alone(
         all.truncate(placed);
         b.list = all;
     }
-    move_npcs(world, npcs, walking, falls, fell, dt);
+    move_npcs(world, npcs, walking, plans, falls, fell, dt);
     listed
 }
 
