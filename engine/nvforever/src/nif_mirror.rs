@@ -1312,14 +1312,16 @@ mod tests {
 
     #[test]
     fn subtree_ends_cover_each_depth_first_branch() {
+        let mut world = World::new();
+        let entities: Vec<_> = (0..7).map(|_| world.spawn_empty().id()).collect();
         let tree = [
-            (Entity::from_raw_u32(1), None),
-            (Entity::from_raw_u32(2), Some(0)),
-            (Entity::from_raw_u32(3), Some(1)),
-            (Entity::from_raw_u32(4), Some(1)),
-            (Entity::from_raw_u32(5), Some(0)),
-            (Entity::from_raw_u32(6), None),
-            (Entity::from_raw_u32(7), Some(5)),
+            (entities[0], None),
+            (entities[1], Some(0)),
+            (entities[2], Some(1)),
+            (entities[3], Some(1)),
+            (entities[4], Some(0)),
+            (entities[5], None),
+            (entities[6], Some(5)),
         ];
         assert_eq!(subtree_ends(&tree), vec![5, 4, 3, 4, 5, 7, 7]);
     }
