@@ -295,8 +295,9 @@ pub fn drive(
     if !scratch.requests.is_empty() {
         scratch.drawn_actors.extend(actors.iter().map(|a| a.reference));
     }
+    let drawn_actors = &scratch.drawn_actors;
     let is_actor = |r: FormId| {
-        scratch.drawn_actors.contains(&r.0)
+        drawn_actors.contains(&r.0)
             || sim.as_deref().and_then(|s| s.refs.refs.get(&r).and_then(|p| s.forms.sig(p.base))).is_some_and(|b| &b == b"NPC_" || &b == b"CREA")
     };
     // Rigs started this frame: their new clip is on them from the next frame.
