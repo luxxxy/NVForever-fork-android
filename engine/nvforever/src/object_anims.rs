@@ -167,7 +167,7 @@ pub struct ObjectSound {
 
 /// Reusable lookup sets built only when animation requests or resets need them.
 #[derive(Default)]
-struct ObjectAnimScratch {
+pub struct ObjectAnimScratch {
     requests: Vec<AnimRequest>,
     resets: Vec<FormId>,
     by_ref: HashMap<u32, Entity>,
@@ -436,7 +436,6 @@ pub fn drive(
         }
     }
 
-    drop(is_actor);
     scratch.requests = requests;
     scratch.resets = resets;
     scratch.by_ref = by_ref;
