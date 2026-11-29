@@ -1853,21 +1853,26 @@ fn move_npcs(
     let plan_span = info_span!("phys::npc_plan").entered();
     world.update_queries_for(fnv_phys::QueryConsumer::Npc);
     let reader = &*world;
-    let mut moving: Vec<(u32, &mut crate::phys::NpcBody, [f32; 2])> = npcs.iter_mut().zip(walking.iter().copied()).map(|((&id, b), v)| (id, b, v)).collect();
     let plan = |b: &mut crate::phys::NpcBody, v: [f32; 2]| {
         b.prev_feet = b.ch.feet;
         let was_footing = crate::phys::step_lift::footing(&b.ch);
         let (s, push) = reader.plan_move(&mut b.ch, CharacterInput { velocity: v, jump: std::mem::take(&mut b.jump), ..Default::default() });
         (was_footing, s, push)
     };
-    let plans: Vec<_> = if moving.len() < PARALLEL_MOVES {
-        moving.iter_mut().map(|(_, b, v)| plan(b, *v)).collect()
+    // Small NPC sets are cheaper to walk twice than to allocate a temporary Vec of
+    // mutable body references every fixed step. Keep the parallel path for larger sets.
+    let plans: Vec<_> = if npcs.len().min(walking.len()) < PARALLEL_MOVES {
+        npcs.iter_mut().zip(walking.iter().copied()).map(|((_, b), v)| plan(b, v)).collect()
     } else {
-        moving.par_chunk_map_mut(ComputeTaskPool::get(), MOVE_CHUNK, |_, chunk| chunk.iter_mut().map(|(_, b, v)| plan(b, *v)).collect::<Vec<_>>()).into_iter().flatten().collect()
+        let mut moving: Vec<(u32, &mut crate::phys::NpcBody, [f32; 2])> =
+            npcs.iter_mut().zip(walking.iter().copied()).map(|((&id, b), v)| (id, b, v)).collect();
+        moving.par_chunk_map_mut(ComputeTaskPool::get(), MOVE_CHUNK, |_, chunk| {
+            chunk.iter_mut().map(|(_, b, v)| plan(b, *v)).collect::<Vec<_>>()
+        }).into_iter().flatten().collect()
     };
     drop(plan_span);
     let _apply = info_span!("phys::npc_apply").entered();
-    for ((id, b, _), (was_footing, s, push)) in moving.into_iter().zip(plans) {
+    for ((&id, b), (was_footing, s, push)) in npcs.iter_mut().zip(plans) {
         world.apply_move(&b.ch, push);
         let (f, from) = (b.ch.feet, b.prev_feet);
         b.lift.step(f[2] - from[2], (f[0] - from[0]).hypot(f[1] - from[1]), was_footing && crate::phys::step_lift::footing(&b.ch), dt);
