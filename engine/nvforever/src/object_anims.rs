@@ -169,6 +169,7 @@ pub struct ObjectSound {
 #[derive(Default)]
 struct ObjectAnimScratch {
     requests: Vec<AnimRequest>,
+    resets: Vec<FormId>,
     by_ref: HashMap<u32, Entity>,
     drawn_actors: std::collections::HashSet<u32>,
     started: std::collections::HashSet<Entity>,
@@ -284,7 +285,8 @@ pub fn drive(
     // The rigs by reference and the drawn actors are needed only for a script's requests
     // and resets, so most frames build neither (#1994: they were built every frame over
     // every rig).
-    let busy = !scratch.requests.is_empty() || !game.anims.resets.is_empty();
+    std::mem::swap(&mut scratch.resets, &mut game.anims.resets);
+    let busy = !scratch.requests.is_empty() || !scratch.resets.is_empty();
     scratch.by_ref.clear();
     if busy {
         scratch.by_ref.extend(rigs.iter().map(|(e, r, ..)| (r.form_id, e)));
@@ -353,7 +355,7 @@ pub fn drive(
 
     // Reset3DState: the group stops where it is and nothing waits to be shown (a request
     // made after the reset, in the same frame, still plays below).
-    for on in std::mem::take(&mut game.anims.resets) {
+    for on in scratch.resets.drain(..) {
         st.waiting.remove(&on.0);
         st.logged.remove(&on.0);
         st.stats.resets += 1;
