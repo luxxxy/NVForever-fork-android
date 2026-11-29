@@ -1807,7 +1807,7 @@ fn step(
             }
         }
         drop(move_span);
-        move_npcs(&mut p.world, &mut p.npcs, walking, falls.as_deref_mut(), &mut fell, dt);
+        move_npcs(&mut p.world, &mut p.npcs, walking, plans_scratch, falls.as_deref_mut(), &mut fell, dt);
         {
             let _span = info_span!("phys::world_step").entered();
             p.world.step();
