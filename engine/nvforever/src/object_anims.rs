@@ -168,6 +168,7 @@ pub struct ObjectSound {
 /// Reusable lookup sets built only when animation requests or resets need them.
 #[derive(Default)]
 struct ObjectAnimScratch {
+    requests: Vec<AnimRequest>,
     by_ref: HashMap<u32, Entity>,
     drawn_actors: std::collections::HashSet<u32>,
     started: std::collections::HashSet<Entity>,
@@ -277,17 +278,19 @@ pub fn drive(
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let game = &mut rt.game;
     game.anims.driven = true;
-    let requests = std::mem::take(&mut game.anims.requests);
+    // Swap into a reusable buffer: taking the queue discarded its allocation every
+    // frame, even though requests are usually processed immediately.
+    std::mem::swap(&mut scratch.requests, &mut game.anims.requests);
     // The rigs by reference and the drawn actors are needed only for a script's requests
     // and resets, so most frames build neither (#1994: they were built every frame over
     // every rig).
-    let busy = !requests.is_empty() || !game.anims.resets.is_empty();
+    let busy = !scratch.requests.is_empty() || !game.anims.resets.is_empty();
     scratch.by_ref.clear();
     if busy {
         scratch.by_ref.extend(rigs.iter().map(|(e, r, ..)| (r.form_id, e)));
     }
     scratch.drawn_actors.clear();
-    if !requests.is_empty() {
+    if !scratch.requests.is_empty() {
         scratch.drawn_actors.extend(actors.iter().map(|a| a.reference));
     }
     let is_actor = |r: FormId| {
@@ -364,7 +367,7 @@ pub fn drive(
         info!("playgroup: {} reset (Reset3DState)", game.data.name(on));
     }
 
-    for r in requests {
+    for r in scratch.requests.drain(..) {
         if is_actor(r.on) && !scratch.by_ref.contains_key(&r.on.0) {
             st.stats.to_actors += 1;
             for_actors.queue.push(r);
