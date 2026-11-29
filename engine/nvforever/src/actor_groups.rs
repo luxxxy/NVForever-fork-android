@@ -223,18 +223,18 @@ pub fn drive(
     }
 
     // New requests.
-    let requests = std::mem::take(&mut st.queue);
-    if requests.is_empty() {
+    if st.queue.is_empty() {
         return;
     }
     let Some(mut parts) = parts else {
-        for r in requests {
+        for r in st.queue.drain(..) {
             game.anims.set_playing(r.on, None);
         }
         return;
     };
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
-    for r in requests {
+    // Drain in place so the request queue retains its allocation between animation bursts.
+    for r in st.queue.drain(..) {
         let who = game.data.name(r.on);
         let group = r.name.clone().unwrap_or_else(|| format!("code {}", r.group));
         st.stats.asked += 1;
