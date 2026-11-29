@@ -81,6 +81,10 @@ struct Memory {
 
     edits_rest: Vec<(ModelView, SceneEdit, Option<Entity>)>,
     made_now: HashMap<Entity, Handle<NifMaterial>>,
+    // Reused for each reference mirrored during an ECS update.
+    walked_scratch: Vec<(Entity, Option<usize>)>,
+    walk_stack_scratch: Vec<(Entity, Option<usize>)>,
+    subtree_ends_scratch: Vec<usize>,
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -193,8 +197,9 @@ fn property_table(data: &GameData, model: &str) -> HashMap<String, Props> {
 /// boxes, or the node's own place (radius 0) without any.
 /// End-exclusive subtree ranges for a depth-first, parent-indexed node walk.
 /// Every node's descendants are contiguous, so bounds can visit only its own subtree.
-fn subtree_ends(tree: &[(Entity, Option<usize>)]) -> Vec<usize> {
-    let mut ends = vec![tree.len(); tree.len()];
+fn fill_subtree_ends(tree: &[(Entity, Option<usize>)], ends: &mut Vec<usize>) {
+    ends.clear();
+    ends.resize(tree.len(), tree.len());
     let mut ancestors: Vec<usize> = Vec::new();
     for (index, (_, parent)) in tree.iter().enumerate() {
         while ancestors.last().copied() != *parent {
@@ -206,7 +211,6 @@ fn subtree_ends(tree: &[(Entity, Option<usize>)]) -> Vec<usize> {
     for closed in ancestors {
         ends[closed] = tree.len();
     }
-    ends
 }
 
 fn node_bound(
@@ -449,9 +453,15 @@ pub(crate) fn root_of(r: u32, view: ModelView, rigs: &Rigs, visuals: &Visuals) -
 
 /// The node entities under `root`, depth first, with their parent's index; an actor's
 /// root first (its skeleton's root node), the rest under it.
-fn walk(root: Entity, nodes: &NodeQuery, rig: &RigNames) -> Vec<(Entity, Option<usize>)> {
-    let mut out = Vec::new();
-    let mut stack: Vec<(Entity, Option<usize>)> = Vec::new();
+fn walk_into(
+    root: Entity,
+    nodes: &NodeQuery,
+    rig: &RigNames,
+    out: &mut Vec<(Entity, Option<usize>)>,
+    stack: &mut Vec<(Entity, Option<usize>)>,
+) {
+    out.clear();
+    stack.clear();
     let top = if rig.root == Some(root) {
         out.push((root, None));
         Some(0)
@@ -468,7 +478,6 @@ fn walk(root: Entity, nodes: &NodeQuery, rig: &RigNames) -> Vec<(Entity, Option<
             stack.extend(ch.iter().rev().map(|c| (c, Some(at))));
         }
     }
-    out
 }
 
 /// An actor's skeleton node names, by entity (its node entities carry no `Name`), and its
@@ -1174,8 +1183,10 @@ fn mirror_game(
                 .as_deref_mut()
                 .map(|p| crate::particles::placed_systems(p, r.0).into_iter().map(|d| (d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d))).collect())
                 .unwrap_or_default() };
-            let walked = walk(root, &nodes, &rig);
-            let walked_subtree_ends = subtree_ends(&walked);
+            walk_into(root, &nodes, &rig, walked_scratch, walk_stack_scratch);
+            fill_subtree_ends(walked_scratch, subtree_ends_scratch);
+            let walked = walked_scratch.as_slice();
+            let walked_subtree_ends = subtree_ends_scratch.as_slice();
             let mut attached_emitters: HashMap<Entity, Vec<EmitterSummary>> = HashMap::new();
             if let Some(p) = particles.as_deref_mut() {
                 for &(e, _) in &walked {
@@ -1323,7 +1334,9 @@ mod tests {
             (entities[5], None),
             (entities[6], Some(5)),
         ];
-        assert_eq!(subtree_ends(&tree), vec![5, 4, 3, 4, 5, 7, 7]);
+        let mut ends = Vec::new();
+        fill_subtree_ends(&tree, &mut ends);
+        assert_eq!(ends, vec![5, 4, 3, 4, 5, 7, 7]);
     }
 
     /// The light in the air draws solid cores of some shapes (solid_cores.rs, #3032), loose
@@ -1358,7 +1371,7 @@ mod tests {
                 .run_system_once(move |rigs: Rigs, visuals: Visuals, nodes: NodeQuery, dropped: Dropped| {
                     let tops = [R, 8, 9].map(|r| root_of(r, ModelView::Reference, &rigs, &visuals));
                     let drawn: Vec<Entity> = visuals.iter().map(|v| v.0).collect();
-                    (tops, drawn, walk(root, &nodes, &RigNames::default()), drawn_flat(9, &dropped))
+                    (tops, drawn, { let mut out = Vec::new(); let mut stack = Vec::new(); walk_into(root, &nodes, &RigNames::default(), &mut out, &mut stack); out }, drawn_flat(9, &dropped))
                 })
                 .unwrap();
             (kept, seen)
