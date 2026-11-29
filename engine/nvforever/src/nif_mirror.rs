@@ -85,6 +85,7 @@ struct Memory {
     walked_scratch: Vec<(Entity, Option<usize>)>,
     walk_stack_scratch: Vec<(Entity, Option<usize>)>,
     subtree_ends_scratch: Vec<usize>,
+    subtree_ancestors_scratch: Vec<usize>,
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -197,10 +198,10 @@ fn property_table(data: &GameData, model: &str) -> HashMap<String, Props> {
 /// boxes, or the node's own place (radius 0) without any.
 /// End-exclusive subtree ranges for a depth-first, parent-indexed node walk.
 /// Every node's descendants are contiguous, so bounds can visit only its own subtree.
-fn fill_subtree_ends(tree: &[(Entity, Option<usize>)], ends: &mut Vec<usize>) {
+fn fill_subtree_ends(tree: &[(Entity, Option<usize>)], ends: &mut Vec<usize>, ancestors: &mut Vec<usize>) {
     ends.clear();
     ends.resize(tree.len(), tree.len());
-    let mut ancestors: Vec<usize> = Vec::new();
+    ancestors.clear();
     for (index, (_, parent)) in tree.iter().enumerate() {
         while ancestors.last().copied() != *parent {
             let Some(closed) = ancestors.pop() else { break };
@@ -208,7 +209,7 @@ fn fill_subtree_ends(tree: &[(Entity, Option<usize>)], ends: &mut Vec<usize>) {
         }
         ancestors.push(index);
     }
-    for closed in ancestors {
+    for closed in ancestors.drain(..) {
         ends[closed] = tree.len();
     }
 }
@@ -478,6 +479,14 @@ fn walk_into(
             stack.extend(ch.iter().rev().map(|c| (c, Some(at))));
         }
     }
+}
+
+/// Owned convenience wrapper for non-hot-path callers.
+fn walk(root: Entity, nodes: &NodeQuery, rig: &RigNames) -> Vec<(Entity, Option<usize>)> {
+    let mut out = Vec::new();
+    let mut stack = Vec::new();
+    walk_into(root, nodes, rig, &mut out, &mut stack);
+    out
 }
 
 /// An actor's skeleton node names, by entity (its node entities carry no `Name`), and its
@@ -1184,7 +1193,7 @@ fn mirror_game(
                 .map(|p| crate::particles::placed_systems(p, r.0).into_iter().map(|d| (d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d))).collect())
                 .unwrap_or_default() };
             walk_into(root, &nodes, &rig, walked_scratch, walk_stack_scratch);
-            fill_subtree_ends(walked_scratch, subtree_ends_scratch);
+            fill_subtree_ends(walked_scratch, subtree_ends_scratch, subtree_ancestors_scratch);
             let walked = walked_scratch.as_slice();
             let walked_subtree_ends = subtree_ends_scratch.as_slice();
             let mut attached_emitters: HashMap<Entity, Vec<EmitterSummary>> = HashMap::new();
@@ -1335,7 +1344,7 @@ mod tests {
             (entities[6], Some(5)),
         ];
         let mut ends = Vec::new();
-        fill_subtree_ends(&tree, &mut ends);
+        fill_subtree_ends(&tree, &mut ends, &mut Vec::new());
         assert_eq!(ends, vec![5, 4, 3, 4, 5, 7, 7]);
     }
 
