@@ -573,25 +573,54 @@ impl Default for Particles {
 
 /// The live systems of placed reference `r`'s models (each model instance's own,
 /// particles.md §7.1), for JohnnyGuitar's particle functions (`crate::nif_mirror`).
+/// Visit placed systems for a reference without allocating a temporary owner set or Vec.
+pub(crate) fn for_each_placed_system(
+    p: &mut Particles,
+    r: u32,
+    mut visit: impl FnMut(&mut ParticleSystemDef),
+) {
+    let instance_refs = &p.instance_refs;
+    for (key, systems) in &mut p.systems {
+        if key.instance.is_some_and(|owner| instance_refs.get(&owner) == Some(&r)) {
+            if let Some(systems) = systems {
+                for live in systems {
+                    visit(&mut live.def);
+                }
+            }
+        }
+    }
+}
+
+/// The owned systems of one concrete emitter entity, without a temporary Vec.
+pub(crate) fn for_each_instance_system(
+    p: &mut Particles,
+    owner: Entity,
+    mut visit: impl FnMut(&mut ParticleSystemDef),
+) {
+    for (key, systems) in &mut p.systems {
+        if key.instance == Some(owner) {
+            if let Some(systems) = systems {
+                for live in systems {
+                    visit(&mut live.def);
+                }
+            }
+        }
+    }
+}
+
+/// Compatibility collectors for callers that need owned iteration results.
 pub(crate) fn placed_systems(p: &mut Particles, r: u32) -> Vec<&mut ParticleSystemDef> {
-    let mine: HashSet<Entity> = p.instance_refs.iter().filter(|(_, &v)| v == r).map(|(e, _)| *e).collect();
-    p.systems
-        .iter_mut()
-        .filter(|(k, _)| k.instance.is_some_and(|e| mine.contains(&e)))
-        .filter_map(|(_, v)| v.as_mut())
-        .flat_map(|v| v.iter_mut().map(|l| &mut l.def))
-        .collect()
+    let mut out = Vec::new();
+    for_each_placed_system(p, r, |system| out.push(system));
+    out
 }
 
 /// The live systems owned by one concrete emitter entity `owner` (an attached or camera
 /// overlay NIF model), isolated from any other emitter on the same reference [design].
 pub(crate) fn instance_systems(p: &mut Particles, owner: Entity) -> Vec<&mut ParticleSystemDef> {
-    p.systems
-        .iter_mut()
-        .filter(|(k, _)| k.instance == Some(owner))
-        .filter_map(|(_, v)| v.as_mut())
-        .flat_map(|v| v.iter_mut().map(|l| &mut l.def))
-        .collect()
+    let mut out = Vec::new();
+    for_each_instance_system(p, owner, |system| out.push(system));
+    out
 }
 
 #[cfg(test)]
