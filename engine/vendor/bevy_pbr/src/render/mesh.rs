@@ -1872,6 +1872,10 @@ pub fn extract_meshes_for_cpu_building(
         )>,
     >,
 ) {
+    // Split the CPU fallback's full visibility scan from its render-world merge so
+    // profile builds can show whether entity traversal or map insertion is the bottleneck.
+    #[cfg(feature = "trace")]
+    let _query_span = info_span!("mesh_cpu_extract_query").entered();
     meshes_query.par_iter().for_each_init(
         || render_mesh_instance_queues.borrow_local_mut(),
         |queue,
@@ -1942,6 +1946,11 @@ pub fn extract_meshes_for_cpu_building(
             ));
         },
     );
+
+    #[cfg(feature = "trace")]
+    drop(_query_span);
+    #[cfg(feature = "trace")]
+    let _merge_span = info_span!("mesh_cpu_extract_merge").entered();
 
     // Collect the render mesh instances.
     let RenderMeshInstances::CpuBuilding(ref mut render_mesh_instances) = *render_mesh_instances
