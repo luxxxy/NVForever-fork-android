@@ -28,6 +28,23 @@ pub struct ScriptBody {
     pub inertia: [f32; 3],
 }
 
+/// One body of a reference as a script sees it, borrowing its collision node name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScriptBodyRef<'a> {
+    pub node: Option<&'a str>,
+    pub layer: u8,
+    pub dynamic: bool,
+    pub linvel: [f32; 3],
+    pub angvel: [f32; 3],
+    pub rotation: [f32; 9],
+    pub mass: f32,
+    pub friction: f32,
+    pub restitution: f32,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub inertia: [f32; 3],
+}
+
 /// A property [`PhysWorld::set_script_property`] changes, in JIP's order (0-7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyProperty {
@@ -69,9 +86,14 @@ impl PhysWorld {
         self.ref_nodes.get(&form_id)?.get(i)?.as_deref()
     }
 
-    /// Visit the reference's bodies as scripts see them, in their list's order.
-    /// The callback form lets per-frame callers fill a retained output buffer directly.
-    pub fn for_each_script_body(&self, form_id: u32, mut visit: impl FnMut(ScriptBody)) {
+    /// Visit the reference's bodies as scripts see them, borrowing node names from the
+    /// physics world. Per-frame bridges can copy into retained strings rather than
+    /// allocating a fresh String for every body on every update.
+    pub fn for_each_script_body_ref(
+        &self,
+        form_id: u32,
+        mut visit: impl FnMut(ScriptBodyRef<'_>),
+    ) {
         let k = self.k;
         let Some(bodies) = self.refs.get(&form_id) else { return };
         for (i, &h) in bodies.iter().enumerate() {
@@ -85,8 +107,8 @@ impl PhysWorld {
             let rotation = rapier3d::math::Matrix::from_quat(p.rotation).transpose().to_cols_array();
             let props = b.mass_properties().local_mprops;
             let dynamic = b.is_dynamic();
-            visit(ScriptBody {
-                node: self.ref_nodes.get(&form_id).and_then(|v| v.get(i)).cloned().flatten(),
+            visit(ScriptBodyRef {
+                node: self.ref_nodes.get(&form_id).and_then(|v| v.get(i)).and_then(|node| node.as_deref()),
                 layer,
                 dynamic,
                 linvel: arr(b.linvel() / k),
@@ -102,7 +124,27 @@ impl PhysWorld {
         }
     }
 
-    /// The reference's bodies as scripts see them, in its list's order.
+    /// The reference's bodies as scripts see them, in their list's order.
+    pub fn for_each_script_body(&self, form_id: u32, mut visit: impl FnMut(ScriptBody)) {
+        self.for_each_script_body_ref(form_id, |b| {
+            visit(ScriptBody {
+                node: b.node.map(str::to_owned),
+                layer: b.layer,
+                dynamic: b.dynamic,
+                linvel: b.linvel,
+                angvel: b.angvel,
+                rotation: b.rotation,
+                mass: b.mass,
+                friction: b.friction,
+                restitution: b.restitution,
+                linear_damping: b.linear_damping,
+                angular_damping: b.angular_damping,
+                inertia: b.inertia,
+            });
+        });
+    }
+
+    /// The reference's bodies as scripts see them, in their list's order.
     pub fn script_bodies(&self, form_id: u32) -> Vec<ScriptBody> {
         let mut out = Vec::new();
         self.for_each_script_body(form_id, |body| out.push(body));
