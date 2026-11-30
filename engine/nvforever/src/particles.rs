@@ -932,6 +932,19 @@ type ModelEmitterItem = (
 /// render layer, and optional local space root (e.g. a camera overlay holder).
 type EmitSource = (Entity, Key, f32, Option<u32>, Option<Drive>, Option<HashMap<String, Option<f32>>>, f32, Option<RenderLayers>, Option<Entity>);
 
+/// Per-frame emission scratch. Keeping these collections across updates avoids repeatedly
+/// allocating source, visibility, ordering and per-system count buffers in busy scenes.
+#[derive(Default)]
+struct EmitScratch {
+    sources: Vec<EmitSource>,
+    present: HashSet<Entity>,
+    hidden_now: HashSet<Entity>,
+    places: Vec<Affine3A>,
+    order: Vec<usize>,
+    counts: Vec<u64>,
+    gone: Vec<Key>,
+}
+
 /// Births: each add-on node in the world emits into the systems of its ADDN, each
 /// model emitter into its file's own.
 #[allow(clippy::too_many_arguments)]
@@ -950,8 +963,16 @@ fn emit(
     transforms: Query<&Transform>,
     parents: Query<&ChildOf>,
     body: Option<Res<crate::player_body::PlayerBody>>,
+    mut scratch: Local<EmitScratch>,
 ) {
     let world_root = root.single().ok();
+    let scratch = &mut *scratch;
+    scratch.sources.clear();
+    scratch.present.clear();
+    scratch.hidden_now.clear();
+    scratch.places.clear();
+    scratch.order.clear();
+    scratch.gone.clear();
     // The camera in game space: emitters nearest it are served first.
     let eye = world_root.and_then(|(_, root_t)| {
         camera.single().ok().map(|c| Vec3A::from(root_t.compute_affine().inverse().transform_point3(c.translation)))
@@ -961,11 +982,8 @@ fn emit(
     for live in p.systems.values_mut().flatten().flatten() {
         live.served = 0;
     }
-    let mut sources: Vec<EmitSource> = Vec::new();
     // Placed model instances whose emitter still exists (hidden or not), and those of
-    // them hidden this frame.
-    let mut present: HashSet<Entity> = HashSet::new();
-    let mut hidden_now: HashSet<Entity> = HashSet::new();
+    // them hidden this frame. These sets retain capacity between updates.
     // A hidden emitter (a disabled placed fire, `world::spawn_emitters`) keeps its time
     // but makes nothing. Not in its first frame, before its visibility was worked out:
     // a muzzle flash lives one frame [design].
@@ -979,7 +997,7 @@ fn emit(
                 p.placed_seen.insert(r);
             }
             if part_seen(part) && !hidden(em.age, v) {
-                sources.push((e, Key { source: Source::Addon(em.index), instance: None }, em.age, em.placed, None, None, 1.0, None, None));
+                scratch.sources.push((e, Key { source: Source::Addon(em.index), instance: None }, em.age, em.placed, None, None, 1.0, None, None));
             }
             em.age += dt;
         }
@@ -992,7 +1010,7 @@ fn emit(
         let instance = em.placed.map(|_| e);
         if let Some(r) = em.placed {
             p.placed_seen.insert(r);
-            present.insert(e);
+            scratch.present.insert(e);
             if em.attached {
                 p.attached_refs.insert(e, r);
             } else {
@@ -1020,7 +1038,7 @@ fn emit(
             Drive { rig: e, playing: span, began }
         });
         if em.placed.is_some() && hidden(em.age, v) {
-            hidden_now.insert(e);
+            scratch.hidden_now.insert(e);
         }
         // A held model whose clips switch nothing on costs nothing.
         let idle = em.driven.as_ref().is_some_and(HashMap::is_empty);
@@ -1032,24 +1050,26 @@ fn emit(
     // A master system serves at most `max_emitters` emitters a frame: the ones nearest the
     // camera [hypothesis, particles.md §7.2], so the fires in view burn when more barrels
     // than that are loaded.
-    let places: Vec<Affine3A> = sources.iter().map(|(e, .., space_root)| {
+    scratch.places.extend(scratch.sources.iter().map(|(e, .., space_root)| {
         let sr = space_root.or_else(|| world_root.map(|(r, _)| r)).expect("source root");
         game_affine(*e, &transforms, &parents, sr)
-    }).collect();
-    let mut order: Vec<usize> = (0..sources.len()).collect();
+    }));
+    scratch.order.extend(0..scratch.sources.len());
     if let Some(eye) = eye {
-        order.sort_by(|&a, &b| places[a].translation.distance_squared(eye).total_cmp(&places[b].translation.distance_squared(eye)));
+        scratch.order.sort_by(|&a, &b| scratch.places[a].translation.distance_squared(eye).total_cmp(&scratch.places[b].translation.distance_squared(eye)));
     }
-    for i in order {
-        let (_, key, age, placed, drive, driven, size, layer, space_root) = &sources[i];
+    for order_index in 0..scratch.order.len() {
+        let i = scratch.order[order_index];
+        let (_, key, age, placed, drive, driven, size, layer, space_root) = &scratch.sources[i];
         let size = *size;
         let (age, placed) = (*age, *placed);
         let sr = space_root.or_else(|| world_root.map(|(r, _)| r)).expect("source root");
         let rig = drive.as_ref().and_then(|d| rigs.get(d.rig).ok());
         let mut rng = SplitMix(p.rng.0);
         let Some(systems) = systems_of(p, key, sfx.as_deref(), &mut models, &mut commands, sr, key.instance.and_then(|e| idle_rigs.get(e).ok()), layer.as_ref(), space_root.is_some()) else { continue };
-        let node = places[i];
-        let mut counts = vec![0u64; systems.len()];
+        let node = scratch.places[i];
+        scratch.counts.clear();
+        scratch.counts.resize(systems.len(), 0);
         let mut born = 0;
         if let Some((name, ..)) = drive.as_ref().filter(|d| d.began).and_then(|d| d.playing.as_ref()) {
             let by = systems.iter().filter(|l| l.def.sequence(name).is_some()).count();
@@ -1168,14 +1188,14 @@ fn emit(
                     trail_clock: 0.0,
                 });
                 born += 1;
-                counts[k] += 1;
+                scratch.counts[k] += 1;
             }
         }
         p.rng = rng;
         p.born += born;
         if born > 0 {
             if let Some(t) = p.tally.get_mut(&key.source) {
-                for (slot, n) in t.iter_mut().zip(&counts) {
+                for (slot, n) in t.iter_mut().zip(&scratch.counts) {
                     slot.1 += n;
                 }
             }
@@ -1189,7 +1209,7 @@ fn emit(
     // reference's model taken down) [design, #1596: a taken snow globe's snow went on
     // falling where it stood]. Its systems go with an emitter that is gone.
     for (k, live) in p.systems.iter_mut() {
-        let Some(e) = k.instance.filter(|e| hidden_now.contains(e) || !present.contains(e)) else { continue };
+        let Some(e) = k.instance.filter(|e| scratch.hidden_now.contains(e) || !scratch.present.contains(e)) else { continue };
         let n: usize = live.iter().flatten().map(|s| s.particles.len()).sum();
         if n > 0 {
             info!("particles: {:08X} is not drawn any more: its {n} live particles go", p.instance_refs.get(&e).or_else(|| p.attached_refs.get(&e)).copied().unwrap_or(0));
@@ -1198,10 +1218,10 @@ fn emit(
             }
         }
     }
-    let gone: Vec<Key> = p.systems.keys().filter(|k| k.instance.is_some_and(|e| !present.contains(&e))).cloned().collect();
-    p.instance_refs.retain(|e, _| present.contains(e));
-    p.attached_refs.retain(|e, _| present.contains(e));
-    for k in gone {
+    scratch.gone.extend(p.systems.keys().filter(|k| k.instance.is_some_and(|e| !scratch.present.contains(&e))).cloned());
+    p.instance_refs.retain(|e, _| scratch.present.contains(e));
+    p.attached_refs.retain(|e, _| scratch.present.contains(e));
+    for k in scratch.gone.drain(..) {
         for live in p.systems.remove(&k).flatten().unwrap_or_default() {
             commands.entity(live.entity).try_despawn();
             models.meshes.remove(&live.mesh);
