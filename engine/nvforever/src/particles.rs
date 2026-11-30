@@ -1043,7 +1043,7 @@ fn emit(
         // A held model whose clips switch nothing on costs nothing.
         let idle = em.driven.as_ref().is_some_and(HashMap::is_empty);
         if part_seen(part) && !hidden(em.age, v) && !idle {
-            sources.push((e, Key { source: Source::Model(em.path.clone()), instance }, em.age, em.placed, drive, em.driven.clone(), em.size.max(0.0), em.layer.clone(), em.space_root));
+            scratch.sources.push((e, Key { source: Source::Model(em.path.clone()), instance }, em.age, em.placed, drive, em.driven.clone(), em.size.max(0.0), em.layer.clone(), em.space_root));
         }
         em.age += dt;
     }
