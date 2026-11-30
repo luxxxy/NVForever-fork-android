@@ -232,10 +232,24 @@ impl Game<'_> {
         self.other.jip13.watched.iter().copied()
     }
 
-    /// Take a watched reference's previous physics view so the engine can reuse its
-    /// owned body/contact vector capacities while refreshing it.
-    pub fn take_phys_view(&mut self, r: FormId) -> Option<PhysView> {
-        self.other.jip13.views.remove(&r)
+    /// Refresh a watched reference's physics view in place. Keeping occupied map entries
+    /// avoids removing and reallocating a BTreeMap node every frame as well as retaining
+    /// the view's body/contact buffers. Return false when the refreshed view should vanish.
+    pub fn update_phys_view(&mut self, r: FormId, update: impl FnOnce(&mut PhysView) -> bool) {
+        use std::collections::btree_map::Entry;
+        match self.other.jip13.views.entry(r) {
+            Entry::Occupied(mut entry) => {
+                if !update(entry.get_mut()) {
+                    entry.remove();
+                }
+            }
+            Entry::Vacant(entry) => {
+                let mut view = PhysView::default();
+                if update(&mut view) {
+                    entry.insert(view);
+                }
+            }
+        }
     }
 
     /// A watched reference's physics this frame (`None`: not in the physics world).
