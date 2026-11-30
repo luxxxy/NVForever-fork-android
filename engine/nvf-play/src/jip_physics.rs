@@ -119,11 +119,16 @@ fn view_of(p: &mut PhysState, r: FormId, mut view: PhysView) -> Option<PhysView>
             view.bodies.push(PhysBody::default());
         }
         let target = &mut view.bodies[body_count];
-        match (target.node.as_mut(), b.node) {
-            (Some(existing), Some(node)) => existing.clone_from(node),
-            (None, Some(node)) => target.node = Some(node.to_owned()),
-            (Some(_), None) => target.node = None,
-            (None, None) => {}
+        match b.node {
+            Some(node) => {
+                if let Some(existing) = target.node.as_mut() {
+                    existing.clear();
+                    existing.push_str(node);
+                } else {
+                    target.node = Some(node.to_owned());
+                }
+            }
+            None => target.node = None,
         }
         target.layer = b.layer;
         target.dynamic = b.dynamic;
