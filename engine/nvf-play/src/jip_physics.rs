@@ -85,14 +85,12 @@ fn apply(
     }
     p.world.update_queries();
     for r in watched.iter().copied() {
-        let previous = g.take_phys_view(r).unwrap_or_default();
-        let view = view_of(p, r, previous);
-        g.set_phys_view(r, view);
+        g.update_phys_view(r, |view| view_of(p, r, view));
     }
 }
 
 /// A reference's physics as the scripts see it; `None` when it has none.
-fn view_of(p: &mut PhysState, r: FormId, mut view: PhysView) -> Option<PhysView> {
+fn view_of(p: &mut PhysState, r: FormId, view: &mut PhysView) -> bool {
     let ch = if r == FormId::PLAYER_REF { p.player.as_ref() } else { p.npcs.get(&r.0).map(|n| &n.ch) };
     let ground = ch.and_then(|c| {
         if !c.grounded {
@@ -145,7 +143,7 @@ fn view_of(p: &mut PhysState, r: FormId, mut view: PhysView) -> Option<PhysView>
     });
     view.bodies.truncate(body_count);
     if view.bodies.is_empty() && ch.is_none() {
-        return None;
+        return false;
     }
     view.contacts.clear();
     p.world.for_each_ref_contact(r.0, |_, owner, distance| {
@@ -164,5 +162,5 @@ fn view_of(p: &mut PhysState, r: FormId, mut view: PhysView) -> Option<PhysView>
         && p.world.ref_mass(r.0).is_some_and(|m| m <= GRAB_MAX_MASS);
     view.ground = ground;
     view.phantom = false;
-    Some(view)
+    true
 }
