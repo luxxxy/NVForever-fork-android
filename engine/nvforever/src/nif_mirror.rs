@@ -90,6 +90,8 @@ struct Memory {
     // Particle summaries are rebuilt each view but keep their allocations between frames.
     systems_scratch: Vec<EmitterSummary>,
     attached_emitters_scratch: HashMap<Entity, Vec<EmitterSummary>>,
+    // Reuse duplicate-node-name lookup buckets across views and frames.
+    seen_names_scratch: HashMap<String, u32>,
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -113,8 +115,9 @@ fn file_scene(
     table: &HashMap<String, [f32; 9]>,
     held: &HashMap<(u32, ModelView, String), Held>,
     materials: &HashMap<(u32, ModelView, String), [f32; 9]>,
+    seen: &mut HashMap<String, u32>,
 ) -> Vec<SceneNode> {
-    let mut seen: HashMap<String, u32> = HashMap::new();
+    seen.clear();
     file.iter()
         .map(|f| {
             let n = seen.entry(f.name.to_ascii_lowercase()).or_insert(0);
@@ -837,7 +840,7 @@ fn mirror_game(
         attachment_stencil, props, files, watched, seen_watched, wanted,
         wanted_names, wanted_refs, edits_rest, made_now,
         walked_scratch, walk_stack_scratch, subtree_ends_scratch, subtree_ancestors_scratch,
-        node_bounds_scratch, systems_scratch, attached_emitters_scratch,
+        node_bounds_scratch, systems_scratch, attached_emitters_scratch, seen_names_scratch,
     } = mem;
     game.scene.use_separate_player_models();
     let edits = game.scene.take_targeted_edits();
@@ -1189,7 +1192,7 @@ fn mirror_game(
             let Some(d) = data.as_deref() else { continue };
             let file = files.entry(model.to_string()).or_insert_with(|| file_tree(d, model));
             let table = tables.entry(model.to_string()).or_insert_with(|| material_table(d, model));
-            let tree = file_scene(r, file, table, held, materials);
+            let tree = file_scene(r, file, table, held, materials, seen_names_scratch);
             if logged.insert(r.0 ^ 0x4000_0000) {
                 info!("nif mirror: {:08X} told from its model file {model:?} (drawn flat), {} nodes, first {:?}", r.0, tree.len(), tree.iter().take(4).map(|n| n.name.as_str()).collect::<Vec<_>>());
             }
@@ -1214,7 +1217,7 @@ fn mirror_game(
                 continue;
             }
             let rig = index.rig_names(r.0, view);
-            let mut seen: HashMap<String, u32> = HashMap::new();
+            seen_names_scratch.clear();
             // Per-view cache keys do not establish per-view file ownership. Until
             // the first-person model's actual shape source is supplied, metadata
             // from MODL/placed systems of the reference is unavailable for that rig.
@@ -1281,7 +1284,7 @@ fn mirror_game(
                     let (_, t, _, hidden, _, attached) = nodes.get(e).ok()?;
                     let t = root_told.filter(|_| k == 0 && rig.root == Some(e)).unwrap_or(*t);
                     // A name seen before gets ":0", ":1" … [observed: "Object", "Object:0"].
-                    let n = seen.entry(base.to_ascii_lowercase()).or_insert(0);
+                    let n = seen_names_scratch.entry(base.to_ascii_lowercase()).or_insert(0);
                     let shown = if *n == 0 { base.clone() } else { format!("{base}:{}", *n - 1) };
                     *n += 1;
                     // Told in the scripts' angles: the drawn rotation's inverse (`apply_value`).
@@ -1328,7 +1331,7 @@ fn mirror_game(
             if let (true, ModelView::Reference, Some(d), Some(model)) = (unnamed, view, data.as_deref(), model.as_deref()) {
                 let file = files.entry(model.to_string()).or_insert_with(|| file_tree(d, model));
                 if !file.is_empty() {
-                    let tree = file_scene(r, file, table, held, materials);
+                    let tree = file_scene(r, file, table, held, materials, seen_names_scratch);
                     if logged.insert(r.0 ^ 0x2000_0000) {
                         info!("nif mirror: {:08X} drawn without node names: told from its model file {model:?}, {} nodes, first {:?}", r.0, tree.len(), tree.iter().take(4).map(|n| n.name.as_str()).collect::<Vec<_>>());
                     }
