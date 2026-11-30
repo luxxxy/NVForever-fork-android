@@ -111,8 +111,8 @@ fn view_of(p: &mut PhysState, r: FormId, mut view: PhysView) -> Option<PhysView>
             None => (None, None),
         })
     });
-    // Update existing bodies in place. In particular, clone_from reuses each
-    // retained node-name String's allocation when the collision node is unchanged.
+    // Update existing bodies in place. Clearing and refilling each retained node-name
+    // String reuses its allocation when the collision node is unchanged.
     let mut body_count = 0;
     p.world.for_each_script_body_ref(r.0, |b| {
         if body_count == view.bodies.len() {
