@@ -107,8 +107,8 @@ pub struct ExtractedWindow {
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HoldSurfaceReconfigure(pub bool);
 
-/// NVForever (2026-11-08): time the render thread spent in the swapchain's calls, presents and
-/// takes (`get_current_texture`), since the start: a measuring aid (frame generation's log).
+/// NVForever (2026-11-08): time spent in swapchain acquire and present calls, across the
+/// render thread and the dedicated frame-generation presenter thread, since the start.
 pub struct SwapchainWaits {
     present_nanos: core::sync::atomic::AtomicU64,
     presents: core::sync::atomic::AtomicU64,
