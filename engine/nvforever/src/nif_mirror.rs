@@ -516,24 +516,35 @@ pub(crate) fn rig_names(r: u32, view: ModelView, rigs: &Rigs) -> RigNames {
         .unwrap_or_default()
 }
 
-/// A node's name: an actor root's from its skeleton, else its `Name`, else the rig's.
-fn name_of(e: Entity, nodes: &NodeQuery, rig: &RigNames) -> String {
+/// A node's name borrowed from its entity or actor rig. Name resolution is shared
+/// with `name_of`, but lookups should not allocate a new String for every node visited.
+fn name_ref<'a>(e: Entity, nodes: &'a NodeQuery<'_, '_>, rig: &'a RigNames) -> &'a str {
     let node = nodes.get(e).ok();
     if let Some(name) = node.as_ref().filter(|n| n.4).and_then(|n| n.0) {
-        return name.as_str().to_string();
+        return name.as_str();
     }
     if rig.root == Some(e) {
-        if let Some(n) = rig.names.get(&e) {
-            return n.clone();
+        if let Some(name) = rig.names.get(&e) {
+            return name;
         }
     }
-    node.and_then(|n| n.0.map(|n| n.as_str().to_string())).or_else(|| rig.names.get(&e).cloned()).unwrap_or_default()
+    node.and_then(|n| n.0.map(Name::as_str))
+        .or_else(|| rig.names.get(&e).map(String::as_str))
+        .unwrap_or_default()
+}
+
+/// An owned node name for publishing a scene tree.
+fn name_of(e: Entity, nodes: &NodeQuery, rig: &RigNames) -> String {
+    name_ref(e, nodes, rig).to_owned()
 }
 
 /// The node of that name under `root`: exactly, else without regard to case.
+/// Borrow names during both passes; a lookup over a large actor rig must not allocate
+/// a temporary String for every candidate node.
 pub(crate) fn find(root: Entity, name: &str, nodes: &NodeQuery, rig: &RigNames) -> Option<Entity> {
     let all = walk(root, nodes, rig);
-    all.iter().map(|(e, _)| *e).find(|&e| name_of(e, nodes, rig) == name).or_else(|| all.iter().map(|(e, _)| *e).find(|&e| name_of(e, nodes, rig).eq_ignore_ascii_case(name)))
+    all.iter().map(|(e, _)| *e).find(|&e| name_ref(e, nodes, rig) == name)
+        .or_else(|| all.iter().map(|(e, _)| *e).find(|&e| name_ref(e, nodes, rig).eq_ignore_ascii_case(name)))
 }
 
 type HeldModels = HashMap<(u32, ModelView, String), Held>;
