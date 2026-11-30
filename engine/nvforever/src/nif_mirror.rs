@@ -86,6 +86,7 @@ struct Memory {
     walk_stack_scratch: Vec<(Entity, Option<usize>)>,
     subtree_ends_scratch: Vec<usize>,
     subtree_ancestors_scratch: Vec<usize>,
+    node_bounds_scratch: Vec<NodeBoundData>,
     // Particle summaries are rebuilt each view but keep their allocations between frames.
     systems_scratch: Vec<EmitterSummary>,
     attached_emitters_scratch: HashMap<Entity, Vec<EmitterSummary>>,
@@ -217,38 +218,61 @@ fn fill_subtree_ends(tree: &[(Entity, Option<usize>)], ends: &mut Vec<usize>, an
     }
 }
 
-fn node_bound(
-    at: usize,
-    end: usize,
+#[derive(Clone, Copy, Default)]
+struct NodeBoundData {
+    sphere: Option<(Vec3, f32)>,
+    origin: Option<Vec3>,
+}
+
+/// Cache each node's transformed box sphere once per view. The old per-node subtree
+/// calculation queried and decomposed every descendant transform twice, making those
+/// expensive ECS lookups quadratic in the number of nodes.
+fn fill_node_bounds(
     tree: &[(Entity, Option<usize>)],
     globals: &Query<&GlobalTransform>,
     boxes: &Query<&Aabb>,
-) -> Option<[f32; 4]> {
-    // First pass finds the enclosing AABB without allocating a temporary sphere list.
+    out: &mut Vec<NodeBoundData>,
+) {
+    out.clear();
+    out.reserve(tree.len().saturating_sub(out.capacity()));
+    for (entity, _) in tree {
+        let global = globals.get(*entity).ok();
+        let origin = global.map(GlobalTransform::translation);
+        let sphere = match (boxes.get(*entity), global) {
+            (Ok(bounds), Some(transform)) => {
+                let centre = transform.transform_point(Vec3::from(bounds.center));
+                let scale = transform.compute_transform().scale.abs().max_element();
+                let radius = Vec3::from(bounds.half_extents).length() * scale;
+                Some((centre, radius))
+            }
+            _ => None,
+        };
+        out.push(NodeBoundData { sphere, origin });
+    }
+}
+
+/// The world-space bounding sphere of a node and its depth-first subtree. Subtree
+/// iteration remains unchanged, but transform queries and affine decomposition are
+/// now performed once per node rather than twice per ancestor/descendant pair.
+fn node_bound(at: usize, end: usize, data: &[NodeBoundData]) -> Option<[f32; 4]> {
+    let own = data.get(at)?.origin?;
     let mut bounds: Option<(Vec3, Vec3)> = None;
-    for (e, _) in &tree[at..end] {
-        if let (Ok(b), Ok(g)) = (boxes.get(*e), globals.get(*e)) {
-            let centre = g.transform_point(Vec3::from(b.center));
-            let scale = g.compute_transform().scale.abs().max_element();
-            let radius = Vec3::from(b.half_extents).length() * scale;
-            let lo = centre - radius;
-            let hi = centre + radius;
+    for item in &data[at..end] {
+        if let Some((centre, radius)) = item.sphere {
+            let extent = Vec3::splat(radius);
+            let lo = centre - extent;
+            let hi = centre + extent;
             bounds = Some(match bounds {
                 Some((min, max)) => (min.min(lo), max.max(hi)),
                 None => (lo, hi),
             });
         }
     }
-    let own = globals.get(tree.get(at)?.0).ok()?.translation();
     let (centre, radius) = if let Some((lo, hi)) = bounds {
         let mid = (lo + hi) / 2.0;
-        // Second pass preserves the previous tight enclosing-sphere calculation.
         let mut radius = 0.0f32;
-        for (e, _) in &tree[at..end] {
-            if let (Ok(b), Ok(g)) = (boxes.get(*e), globals.get(*e)) {
-                let sphere_centre = g.transform_point(Vec3::from(b.center));
-                let scale = g.compute_transform().scale.abs().max_element();
-                let sphere_radius = Vec3::from(b.half_extents).length() * scale;
+        for item in &data[at..end] {
+            if let Some((sphere_centre, sphere_radius)) = item.sphere {
                 radius = radius.max(sphere_centre.distance(mid) + sphere_radius);
             }
         }
@@ -256,8 +280,8 @@ fn node_bound(
     } else {
         (own, 0.0)
     };
-    let g = nvf_play::space::to_game(centre);
-    Some([g[0], g[1], g[2], radius])
+    let game = nvf_play::space::to_game(centre);
+    Some([game[0], game[1], game[2], radius])
 }
 
 /// What the mirror reads beside the nodes: their places in the world and boxes (bounds),
@@ -813,7 +837,7 @@ fn mirror_game(
         attachment_stencil, props, files, watched, seen_watched, wanted,
         wanted_names, wanted_refs, edits_rest, made_now,
         walked_scratch, walk_stack_scratch, subtree_ends_scratch, subtree_ancestors_scratch,
-        systems_scratch, attached_emitters_scratch,
+        node_bounds_scratch, systems_scratch, attached_emitters_scratch,
     } = mem;
     game.scene.use_separate_player_models();
     let edits = game.scene.take_targeted_edits();
@@ -1218,6 +1242,7 @@ fn mirror_game(
             }
             walk_into(root, &nodes, &rig, walked_scratch, walk_stack_scratch);
             fill_subtree_ends(walked_scratch, subtree_ends_scratch, subtree_ancestors_scratch);
+            fill_node_bounds(walked_scratch, &globals, &boxes, node_bounds_scratch);
             let walked = walked_scratch.as_slice();
             let walked_subtree_ends = subtree_ends_scratch.as_slice();
             for summaries in attached_emitters_scratch.values_mut() {
@@ -1283,7 +1308,7 @@ fn mirror_game(
                     } else {
                         systems_scratch.iter().find(|(n, o, _)| n.eq_ignore_ascii_case(&base) || o.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(&base))).map(|s| s.2)
                     };
-                    let info = NodeInfo { identity: Some(SceneIdentity { model: root.to_bits(), node: e.to_bits() }), bound: node_bound(k, walked_subtree_ends[k], walked, &globals, &boxes), emitter, alpha, stencil };
+                    let info = NodeInfo { identity: Some(SceneIdentity { model: root.to_bits(), node: e.to_bits() }), bound: node_bound(k, walked_subtree_ends[k], node_bounds_scratch), emitter, alpha, stencil };
                     Some(SceneNode {
                         name: shown,
                         parent,
