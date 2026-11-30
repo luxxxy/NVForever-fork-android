@@ -234,7 +234,7 @@ fn fill_node_bounds(
     out: &mut Vec<NodeBoundData>,
 ) {
     out.clear();
-    out.reserve(tree.len().saturating_sub(out.capacity()));
+    out.reserve(tree.len());
     for (entity, _) in tree {
         let global = globals.get(*entity).ok();
         let origin = global.map(GlobalTransform::translation);
