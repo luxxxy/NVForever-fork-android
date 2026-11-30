@@ -608,10 +608,19 @@ pub(crate) fn for_each_instance_system(
     }
 }
 
-/// Compatibility collectors for callers that need owned iteration results.
+/// Compatibility collectors for callers that need borrowed iteration results.
 pub(crate) fn placed_systems(p: &mut Particles, r: u32) -> Vec<&mut ParticleSystemDef> {
+    let instance_refs = &p.instance_refs;
     let mut out = Vec::new();
-    for_each_placed_system(p, r, |system| out.push(system));
+    for (key, systems) in &mut p.systems {
+        if key.instance.is_some_and(|owner| instance_refs.get(&owner) == Some(&r)) {
+            if let Some(systems) = systems {
+                for live in systems {
+                    out.push(&mut live.def);
+                }
+            }
+        }
+    }
     out
 }
 
@@ -619,7 +628,15 @@ pub(crate) fn placed_systems(p: &mut Particles, r: u32) -> Vec<&mut ParticleSyst
 /// overlay NIF model), isolated from any other emitter on the same reference [design].
 pub(crate) fn instance_systems(p: &mut Particles, owner: Entity) -> Vec<&mut ParticleSystemDef> {
     let mut out = Vec::new();
-    for_each_instance_system(p, owner, |system| out.push(system));
+    for (key, systems) in &mut p.systems {
+        if key.instance == Some(owner) {
+            if let Some(systems) = systems {
+                for live in systems {
+                    out.push(&mut live.def);
+                }
+            }
+        }
+    }
     out
 }
 
