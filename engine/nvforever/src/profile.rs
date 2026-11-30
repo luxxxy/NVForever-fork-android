@@ -796,7 +796,7 @@ fn report(
     mut last: Local<Option<Instant>>,
     loading: Option<Res<nvf_play::loading::Loading>>,
     mut pipelines_before: Local<u64>,
-    mut swapchain_before: Local<(u64, u64, u64, u64)>,
+    mut swapchain_before: Local<(u64, u64, u64, u64, u64, u64)>,
     (diagnostics, mut changes): (Res<bevy::diagnostic::DiagnosticsStore>, ResMut<AssetChanges>),
     (suns, visibles): (
         Query<(Entity, &bevy::camera::visibility::CascadesVisibleEntities), With<DirectionalLight>>,
@@ -845,11 +845,13 @@ fn report(
     let swapchain = bevy::render::view::window::SWAPCHAIN_WAITS.totals();
     let present_ms = swapchain.0.saturating_sub(swapchain_before.0) as f64 / 1e6 / frames;
     let present_calls = swapchain.1.saturating_sub(swapchain_before.1);
-    let acquire_ms = swapchain.2.saturating_sub(swapchain_before.2) as f64 / 1e6 / frames;
-    let acquire_calls = swapchain.3.saturating_sub(swapchain_before.3);
+    let present_max_ms = swapchain.2 as f64 / 1e6;
+    let acquire_ms = swapchain.3.saturating_sub(swapchain_before.3) as f64 / 1e6 / frames;
+    let acquire_calls = swapchain.4.saturating_sub(swapchain_before.4);
+    let acquire_max_ms = swapchain.5 as f64 / 1e6;
     *swapchain_before = swapchain;
     info!(
-        "profile swapchain calls (all threads): present {present_ms:.2} ms/frame ({present_calls} calls), acquire {acquire_ms:.2} ms/frame ({acquire_calls} calls)"
+        "profile swapchain calls (all threads): present {present_ms:.2} ms/frame ({present_calls} calls, max since startup {present_max_ms:.2} ms), acquire {acquire_ms:.2} ms/frame ({acquire_calls} calls, max since startup {acquire_max_ms:.2} ms)"
     );
     let cpu = process_cpu_secs();
     let cpu_ms = cpu.zip(w.cpu_at).map(|(now, at)| (now - at) * 1000.0 / frames);
