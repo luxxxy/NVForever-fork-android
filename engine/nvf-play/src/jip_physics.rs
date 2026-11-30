@@ -111,23 +111,34 @@ fn view_of(p: &mut PhysState, r: FormId, mut view: PhysView) -> Option<PhysView>
             None => (None, None),
         })
     });
-    view.bodies.clear();
-    p.world.for_each_script_body(r.0, |b| {
-        view.bodies.push(PhysBody {
-            node: b.node,
-            layer: b.layer,
-            dynamic: b.dynamic,
-            linvel: b.linvel,
-            angvel: b.angvel,
-            rotation: b.rotation,
-            mass: b.mass,
-            friction: b.friction,
-            restitution: b.restitution,
-            linear_damping: b.linear_damping,
-            angular_damping: b.angular_damping,
-            inertia: b.inertia,
-        });
+    // Update existing bodies in place. In particular, clone_from reuses each
+    // retained node-name String's allocation when the collision node is unchanged.
+    let mut body_count = 0;
+    p.world.for_each_script_body_ref(r.0, |b| {
+        if body_count == view.bodies.len() {
+            view.bodies.push(PhysBody::default());
+        }
+        let target = &mut view.bodies[body_count];
+        match (target.node.as_mut(), b.node) {
+            (Some(existing), Some(node)) => existing.clone_from(node),
+            (None, Some(node)) => target.node = Some(node.to_owned()),
+            (Some(_), None) => target.node = None,
+            (None, None) => {}
+        }
+        target.layer = b.layer;
+        target.dynamic = b.dynamic;
+        target.linvel = b.linvel;
+        target.angvel = b.angvel;
+        target.rotation = b.rotation;
+        target.mass = b.mass;
+        target.friction = b.friction;
+        target.restitution = b.restitution;
+        target.linear_damping = b.linear_damping;
+        target.angular_damping = b.angular_damping;
+        target.inertia = b.inertia;
+        body_count += 1;
     });
+    view.bodies.truncate(body_count);
     if view.bodies.is_empty() && ch.is_none() {
         return None;
     }
