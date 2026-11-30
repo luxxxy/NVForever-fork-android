@@ -112,35 +112,51 @@ pub struct HoldSurfaceReconfigure(pub bool);
 pub struct SwapchainWaits {
     present_nanos: core::sync::atomic::AtomicU64,
     presents: core::sync::atomic::AtomicU64,
+    max_present_nanos: core::sync::atomic::AtomicU64,
     acquire_nanos: core::sync::atomic::AtomicU64,
     acquires: core::sync::atomic::AtomicU64,
+    max_acquire_nanos: core::sync::atomic::AtomicU64,
 }
 
 impl SwapchainWaits {
     fn add_present(&self, d: core::time::Duration) {
         use core::sync::atomic::Ordering::Relaxed;
-        self.present_nanos.fetch_add(d.as_nanos() as u64, Relaxed);
+        let nanos = d.as_nanos() as u64;
+        self.present_nanos.fetch_add(nanos, Relaxed);
         self.presents.fetch_add(1, Relaxed);
+        self.max_present_nanos.fetch_max(nanos, Relaxed);
     }
 
     fn add_acquire(&self, d: core::time::Duration) {
         use core::sync::atomic::Ordering::Relaxed;
-        self.acquire_nanos.fetch_add(d.as_nanos() as u64, Relaxed);
+        let nanos = d.as_nanos() as u64;
+        self.acquire_nanos.fetch_add(nanos, Relaxed);
         self.acquires.fetch_add(1, Relaxed);
+        self.max_acquire_nanos.fetch_max(nanos, Relaxed);
     }
 
-    /// (nanoseconds in presents, presents, nanoseconds in takes, takes) so far.
-    pub fn totals(&self) -> (u64, u64, u64, u64) {
+    /// (present nanoseconds, presents, max present nanoseconds, acquire nanoseconds,
+    /// acquires, max acquire nanoseconds) since startup.
+    pub fn totals(&self) -> (u64, u64, u64, u64, u64, u64) {
         use core::sync::atomic::Ordering::Relaxed;
-        (self.present_nanos.load(Relaxed), self.presents.load(Relaxed), self.acquire_nanos.load(Relaxed), self.acquires.load(Relaxed))
+        (
+            self.present_nanos.load(Relaxed),
+            self.presents.load(Relaxed),
+            self.max_present_nanos.load(Relaxed),
+            self.acquire_nanos.load(Relaxed),
+            self.acquires.load(Relaxed),
+            self.max_acquire_nanos.load(Relaxed),
+        )
     }
 }
 
 pub static SWAPCHAIN_WAITS: SwapchainWaits = SwapchainWaits {
     present_nanos: core::sync::atomic::AtomicU64::new(0),
     presents: core::sync::atomic::AtomicU64::new(0),
+    max_present_nanos: core::sync::atomic::AtomicU64::new(0),
     acquire_nanos: core::sync::atomic::AtomicU64::new(0),
     acquires: core::sync::atomic::AtomicU64::new(0),
+    max_acquire_nanos: core::sync::atomic::AtomicU64::new(0),
 };
 
 /// `get_current_texture`, its time added to [`SWAPCHAIN_WAITS`].
