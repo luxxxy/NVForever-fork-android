@@ -1181,13 +1181,17 @@ fn mirror_game(
             // from MODL/placed systems of the reference is unavailable for that rig.
             let model = if view == ModelView::FirstPerson { None }
                 else { fnv_game::nif_blocks::model_of(game, r) };
+            // Borrow cached model metadata for this view instead of cloning both
+            // complete HashMaps on every frame. First-person views have no source table.
+            let empty_table = HashMap::new();
             let table = match (data.as_deref(), model.as_deref()) {
-                (Some(d), Some(model)) => tables.entry(model.to_string()).or_insert_with(|| material_table(d, model)).clone(),
-                _ => HashMap::new(),
+                (Some(d), Some(model)) => tables.entry(model.to_string()).or_insert_with(|| material_table(d, model)),
+                _ => &empty_table,
             };
+            let empty_props = HashMap::new();
             let props = match (data.as_deref(), model.as_deref()) {
-                (Some(d), Some(model)) => props.entry(model.to_string()).or_insert_with(|| property_table(d, model)).clone(),
-                _ => HashMap::new(),
+                (Some(d), Some(model)) => props.entry(model.to_string()).or_insert_with(|| property_table(d, model)),
+                _ => &empty_props,
             };
             let systems: Vec<(String, Option<String>, [f32; 21])> = if view == ModelView::FirstPerson { Vec::new() } else { particles
                 .as_deref_mut()
@@ -1278,7 +1282,6 @@ fn mirror_game(
             if let (true, ModelView::Reference, Some(d), Some(model)) = (unnamed, view, data.as_deref(), model.as_deref()) {
                 let file = files.entry(model.to_string()).or_insert_with(|| file_tree(d, model));
                 if !file.is_empty() {
-                    let table = tables.entry(model.to_string()).or_insert_with(|| material_table(d, model));
                     let tree = file_scene(r, file, table, held, materials);
                     if logged.insert(r.0 ^ 0x2000_0000) {
                         info!("nif mirror: {:08X} drawn without node names: told from its model file {model:?}, {} nodes, first {:?}", r.0, tree.len(), tree.iter().take(4).map(|n| n.name.as_str()).collect::<Vec<_>>());
