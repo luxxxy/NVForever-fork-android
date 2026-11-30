@@ -839,7 +839,8 @@ fn report(
     }
     let totals = TOTALS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
     let frames = w.frames.max(1) as f64;
-    // Separate actual swapchain acquire/present waits from the wider render-system span.
+    // Separate swapchain call time from the wider render-system span. These global counters
+    // include both Bevy's render thread and the dedicated frame-generation presenter thread.
     // These counters are already maintained by Bevy's Android/Vulkan window path.
     let swapchain = bevy::render::view::window::SWAPCHAIN_WAITS.totals();
     let present_ms = swapchain.0.saturating_sub(swapchain_before.0) as f64 / 1e6 / frames;
@@ -848,7 +849,7 @@ fn report(
     let acquire_calls = swapchain.3.saturating_sub(swapchain_before.3);
     *swapchain_before = swapchain;
     info!(
-        "profile swapchain: present {present_ms:.2} ms/frame ({present_calls} calls), acquire {acquire_ms:.2} ms/frame ({acquire_calls} calls)"
+        "profile swapchain calls (all threads): present {present_ms:.2} ms/frame ({present_calls} calls), acquire {acquire_ms:.2} ms/frame ({acquire_calls} calls)"
     );
     let cpu = process_cpu_secs();
     let cpu_ms = cpu.zip(w.cpu_at).map(|(now, at)| (now - at) * 1000.0 / frames);
