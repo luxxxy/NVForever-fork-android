@@ -86,6 +86,9 @@ struct Memory {
     walk_stack_scratch: Vec<(Entity, Option<usize>)>,
     subtree_ends_scratch: Vec<usize>,
     subtree_ancestors_scratch: Vec<usize>,
+    // Particle summaries are rebuilt each view but keep their allocations between frames.
+    systems_scratch: Vec<EmitterSummary>,
+    attached_emitters_scratch: HashMap<Entity, Vec<EmitterSummary>>,
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -799,6 +802,7 @@ fn mirror_game(
         attachment_stencil, props, files, watched, seen_watched, wanted,
         wanted_names, wanted_refs, edits_rest, made_now,
         walked_scratch, walk_stack_scratch, subtree_ends_scratch, subtree_ancestors_scratch,
+        systems_scratch, attached_emitters_scratch,
     } = mem;
     game.scene.use_separate_player_models();
     let edits = game.scene.take_targeted_edits();
@@ -1193,24 +1197,30 @@ fn mirror_game(
                 (Some(d), Some(model)) => props.entry(model.to_string()).or_insert_with(|| property_table(d, model)),
                 _ => &empty_props,
             };
-            let systems: Vec<(String, Option<String>, [f32; 21])> = if view == ModelView::FirstPerson { Vec::new() } else { particles
-                .as_deref_mut()
-                .map(|p| crate::particles::placed_systems(p, r.0).into_iter().map(|d| (d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d))).collect())
-                .unwrap_or_default() };
+            systems_scratch.clear();
+            if view != ModelView::FirstPerson {
+                if let Some(p) = particles.as_deref_mut() {
+                    crate::particles::for_each_placed_system(p, r.0, |d| {
+                        systems_scratch.push((d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d)));
+                    });
+                }
+            }
             walk_into(root, &nodes, &rig, walked_scratch, walk_stack_scratch);
             fill_subtree_ends(walked_scratch, subtree_ends_scratch, subtree_ancestors_scratch);
             let walked = walked_scratch.as_slice();
             let walked_subtree_ends = subtree_ends_scratch.as_slice();
-            let mut attached_emitters: HashMap<Entity, Vec<EmitterSummary>> = HashMap::new();
+            for summaries in attached_emitters_scratch.values_mut() {
+                summaries.clear();
+            }
             if let Some(p) = particles.as_deref_mut() {
                 for &(e, _) in walked {
                     if let Some(owner) = nodes.get(e).ok().and_then(|n| n.5).and_then(|a| a.emitter_owner) {
-                        attached_emitters.entry(owner).or_insert_with(|| {
-                            crate::particles::instance_systems(p, owner)
-                                .into_iter()
-                                .map(|d| (d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d)))
-                                .collect()
-                        });
+                        let summaries = attached_emitters_scratch.entry(owner).or_default();
+                        if summaries.is_empty() {
+                            crate::particles::for_each_instance_system(p, owner, |d| {
+                                summaries.push((d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d)));
+                            });
+                        }
                     }
                 }
             }
@@ -1257,10 +1267,10 @@ fn mirror_game(
                     };
                     let emitter = if let Some(attached) = attached {
                         attached.emitter_owner
-                            .and_then(|owner| attached_emitters.get(&owner))
+                            .and_then(|owner| attached_emitters_scratch.get(&owner))
                             .and_then(|list| list.iter().find(|(n, o, _)| n.eq_ignore_ascii_case(&base) || o.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(&base))).map(|s| s.2))
                     } else {
-                        systems.iter().find(|(n, o, _)| n.eq_ignore_ascii_case(&base) || o.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(&base))).map(|s| s.2)
+                        systems_scratch.iter().find(|(n, o, _)| n.eq_ignore_ascii_case(&base) || o.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(&base))).map(|s| s.2)
                     };
                     let info = NodeInfo { identity: Some(SceneIdentity { model: root.to_bits(), node: e.to_bits() }), bound: node_bound(k, walked_subtree_ends[k], walked, &globals, &boxes), emitter, alpha, stencil };
                     Some(SceneNode {
