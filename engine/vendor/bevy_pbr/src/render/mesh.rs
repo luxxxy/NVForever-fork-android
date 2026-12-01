@@ -804,7 +804,7 @@ bitflags::bitflags! {
 
 impl MeshFlags {
     fn from_components(
-        transform: &GlobalTransform,
+        world_from_local: &Affine3,
         lod_index: Option<NonMaxU16>,
         visibility_range: Option<&VisibilityRange>,
         no_frustum_culling: bool,
@@ -825,7 +825,7 @@ impl MeshFlags {
         if transmitted_receiver {
             mesh_flags |= MeshFlags::TRANSMITTED_SHADOW_RECEIVER;
         }
-        if transform.affine().matrix3.determinant().is_sign_positive() {
+        if world_from_local.matrix3.determinant().is_sign_positive() {
             mesh_flags |= MeshFlags::SIGN_DETERMINANT_MODEL_3X3;
         }
 
@@ -1903,8 +1903,9 @@ pub fn extract_meshes_for_cpu_building(
                 lod_index = render_visibility_ranges.lod_index_for_entity(entity.into());
             }
 
+            let world_from_local = transform.affine();
             let mesh_flags = MeshFlags::from_components(
-                transform,
+                &world_from_local,
                 lod_index,
                 visibility_range,
                 no_frustum_culling,
@@ -1927,7 +1928,6 @@ pub fn extract_meshes_for_cpu_building(
                 no_automatic_batching,
             );
 
-            let world_from_local = transform.affine();
             let previous_world_from_local = previous_transform
                 .map(|previous_transform| previous_transform.0)
                 .unwrap_or(world_from_local);
@@ -2225,8 +2225,9 @@ fn extract_mesh_for_gpu_building(
     }
 
     // Calculate the mesh flags.
+    let world_from_local = transform.affine();
     let mesh_flags = MeshFlags::from_components(
-        transform,
+        &world_from_local,
         lod_index,
         visibility_range,
         no_frustum_culling,
@@ -2269,7 +2270,7 @@ fn extract_mesh_for_gpu_building(
     // `collect_meshes_for_gpu_building`.
     let gpu_mesh_instance_builder = RenderMeshInstanceGpuBuilder {
         shared,
-        world_from_local: (transform.affine()).into(),
+        world_from_local: world_from_local.into(),
         lightmap_uv_rect,
         mesh_flags,
         previous_input_index,
