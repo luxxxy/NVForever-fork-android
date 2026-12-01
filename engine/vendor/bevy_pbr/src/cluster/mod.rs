@@ -210,6 +210,9 @@ enum ExtractedClusterableObjectElement {
 #[derive(Component)]
 pub struct ExtractedClusterableObjects {
     data: Vec<ExtractedClusterableObjectElement>,
+    // Cached stream sizes avoid rescanning the command vector during preparation.
+    cluster_count: usize,
+    index_count: usize,
 }
 
 #[derive(ShaderType)]
@@ -427,6 +430,8 @@ pub fn extract_clusters_for_cpu_clustering(
             }
         };
 
+        let cluster_count = clusterable_objects.len();
+
         // Cluster counts give an upper bound for the extracted stream: one header per
         // cluster plus each listed clusterable object. Reserve once so dense scenes don't
         // repeatedly grow this per-view command vector while walking the clusters.
@@ -513,8 +518,18 @@ pub fn extract_clusters_for_cpu_clustering(
             }
         }
 
-        if existing.is_none() {
-            entity_commands.insert(ExtractedClusterableObjects { data: new_data });
+        // Record exact populated counts once here. Preparation can reserve its
+        // destination buffers directly without a second full scan of this stream.
+        let index_count = data.len() - cluster_count;
+        if let Some(existing) = existing.as_mut() {
+            existing.cluster_count = cluster_count;
+            existing.index_count = index_count;
+        } else {
+            entity_commands.insert(ExtractedClusterableObjects {
+                data: new_data,
+                cluster_count,
+                index_count,
+            });
         }
         entity_commands.insert(ExtractedClusterConfig::from(clusters));
     }
@@ -574,13 +589,10 @@ pub fn prepare_clusters_for_cpu_clustering(
         // The extracted stream has one header per cluster and one entry per
         // clustered object. Reserve both storage vectors before the hot push
         // loop so a dense view does not repeatedly grow either allocation.
-        let expected_offsets = extracted_clusters
-            .data
-            .iter()
-            .filter(|record| matches!(record, ExtractedClusterableObjectElement::ClusterHeader(_)))
-            .count();
-        let expected_indices = extracted_clusters.data.len() - expected_offsets;
-        view_clusters_bindings.reserve_cpu_data(expected_indices, expected_offsets);
+        view_clusters_bindings.reserve_cpu_data(
+            extracted_clusters.index_count,
+            extracted_clusters.cluster_count,
+        );
 
         for record in &extracted_clusters.data {
             match record {
