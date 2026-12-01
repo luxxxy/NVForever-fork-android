@@ -393,12 +393,7 @@ pub fn gpu_clustering_is_enabled(global_cluster_settings: Res<GlobalClusterSetti
 /// Extracts the clusters that the CPU produced into the render world.
 pub fn extract_clusters_for_cpu_clustering(
     mut commands: Commands,
-    views: Extract<Query<(
-        RenderEntity,
-        &Clusters,
-        &Camera,
-        Option<&mut ExtractedClusterableObjects>,
-    )>>,
+    views: Extract<Query<(RenderEntity, &Clusters, &Camera)>>,
     mapper: Extract<
         Query<
             (Option<&RenderEntity>, ClusterExtractionMapperQueryFlags),
@@ -407,7 +402,7 @@ pub fn extract_clusters_for_cpu_clustering(
     >,
     global_cluster_settings: Extract<Res<GlobalClusterSettings>>,
 ) {
-    for (entity, clusters, camera, maybe_extracted_objects) in &mut views {
+    for (entity, clusters, camera) in &views {
         let mut entity_commands = commands
             .get_entity(entity)
             .expect("Clusters entity wasn't synced.");
@@ -415,18 +410,6 @@ pub fn extract_clusters_for_cpu_clustering(
             entity_commands.remove::<(ExtractedClusterableObjects, ExtractedClusterConfig)>();
             continue;
         }
-
-        // Reuse the extracted list's allocation across frames instead of
-        // allocating a fresh Vec for every view on every extraction pass.
-        let mut new_extracted_objects = None;
-        let extracted_objects = if let Some(mut extracted_objects) = maybe_extracted_objects {
-            extracted_objects.data.clear();
-            extracted_objects.into_inner()
-        } else {
-            new_extracted_objects = Some(ExtractedClusterableObjects { data: Vec::new() });
-            new_extracted_objects.as_mut().unwrap()
-        };
-        let data = &mut extracted_objects.data;
 
         let clusterable_objects = match clusters.clusterable_objects {
             ClusterableObjects::Cpu(ref cpu_clusterable_objects) => cpu_clusterable_objects,
@@ -436,6 +419,7 @@ pub fn extract_clusters_for_cpu_clustering(
             }
         };
 
+        let mut data = vec![];
         for cluster_objects in clusterable_objects {
             data.push(ExtractedClusterableObjectElement::ClusterHeader(
                 cluster_objects.counts,
@@ -480,10 +464,10 @@ pub fn extract_clusters_for_cpu_clustering(
             }
         }
 
-        if let Some(new_extracted_objects) = new_extracted_objects {
-            entity_commands.insert(new_extracted_objects);
-        }
-        entity_commands.insert(ExtractedClusterConfig::from(clusters));
+        entity_commands.insert((
+            ExtractedClusterableObjects { data },
+            ExtractedClusterConfig::from(clusters),
+        ));
     }
 
     commands.insert_resource(global_cluster_settings.clone());
