@@ -90,6 +90,7 @@ struct Memory {
     // Particle summaries are rebuilt each view but keep their allocations between frames.
     systems_scratch: Vec<EmitterSummary>,
     attached_emitters_scratch: HashMap<Entity, Vec<EmitterSummary>>,
+    attached_emitters_seen: HashSet<Entity>,
     // Reuse duplicate-node-name lookup buckets across views and frames.
     seen_names_scratch: HashMap<String, u32>,
 }
@@ -367,6 +368,22 @@ type DrawnMaterials<'w, 's> = Query<
 
 /// Snapshot of a live particle system's name, emitter object name, and script values.
 type EmitterSummary = (String, Option<String>, [f32; 21]);
+
+/// Refresh a cached emitter summary without discarding its owned string buffers.
+fn update_emitter_summary(summaries: &mut Vec<EmitterSummary>, index: &mut usize, d: &crate::particles::ParticleSystemDef) {
+    let values = crate::particles::script_values(d);
+    if let Some((name, object, old_values)) = summaries.get_mut(*index) {
+        name.clone_from(&d.name);
+        match (&mut *object, &d.emitter.object) {
+            (Some(old), Some(new)) => old.clone_from(new),
+            (slot, value) => *slot = value.clone(),
+        }
+        *old_values = values;
+    } else {
+        summaries.push((d.name.clone(), d.emitter.object.clone(), values));
+    }
+    *index += 1;
+}
 
 /// Clone-on-write a shape entity's `NifMaterial` (sharing one private copy across
 /// multiple edits in the same frame via `made_now` / `owned`) and run `mutate`.
@@ -1241,18 +1258,7 @@ fn mirror_game(
             if view != ModelView::FirstPerson {
                 if let Some(p) = particles.as_deref_mut() {
                     crate::particles::for_each_placed_system(p, r.0, |d| {
-                        let values = crate::particles::script_values(d);
-                        if let Some((name, object, old_values)) = systems_scratch.get_mut(system_count) {
-                            name.clone_from(&d.name);
-                            match (&mut *object, &d.emitter.object) {
-                                (Some(old), Some(new)) => old.clone_from(new),
-                                (slot, value) => *slot = value.clone(),
-                            }
-                            *old_values = values;
-                        } else {
-                            systems_scratch.push((d.name.clone(), d.emitter.object.clone(), values));
-                        }
-                        system_count += 1;
+                        update_emitter_summary(&mut systems_scratch, &mut system_count, d);
                     });
                 }
             }
@@ -1262,17 +1268,17 @@ fn mirror_game(
             fill_node_bounds(walked_scratch, &globals, &boxes, node_bounds_scratch);
             let walked = walked_scratch.as_slice();
             let walked_subtree_ends = subtree_ends_scratch.as_slice();
-            for summaries in attached_emitters_scratch.values_mut() {
-                summaries.clear();
-            }
+            attached_emitters_seen.clear();
             if let Some(p) = particles.as_deref_mut() {
                 for &(e, _) in walked {
                     if let Some(owner) = nodes.get(e).ok().and_then(|n| n.5).and_then(|a| a.emitter_owner) {
-                        let summaries = attached_emitters_scratch.entry(owner).or_default();
-                        if summaries.is_empty() {
+                        if attached_emitters_seen.insert(owner) {
+                            let summaries = attached_emitters_scratch.entry(owner).or_default();
+                            let mut count = 0;
                             crate::particles::for_each_instance_system(p, owner, |d| {
-                                summaries.push((d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d)));
+                                update_emitter_summary(summaries, &mut count, d);
                             });
+                            summaries.truncate(count);
                         }
                     }
                 }
