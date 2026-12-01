@@ -507,7 +507,7 @@ pub fn prepare_clusters_for_cpu_clustering(
         // backing storage-buffer data and forced avoidable allocations.
         let mut new_view_clusters_bindings = None;
         let view_clusters_bindings: &mut ViewClusterBindings =
-            if let Some(mut bindings) = maybe_view_clusters_bindings {
+            if let Some(bindings) = maybe_view_clusters_bindings {
                 bindings.into_inner()
             } else {
                 new_view_clusters_bindings = Some(ViewClusterBindings::new(
