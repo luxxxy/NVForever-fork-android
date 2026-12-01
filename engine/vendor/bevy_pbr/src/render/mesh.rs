@@ -1961,7 +1961,18 @@ pub fn extract_meshes_for_cpu_building(
         );
     };
 
+    // Count the extracted instances before merging so the hash map can reserve
+    // its full required capacity once. Without this, a scene that grows beyond
+    // the previous high-water mark can trigger repeated rehashes in this
+    // single-threaded merge loop.
+    let extracted_instance_count = render_mesh_instance_queues
+        .iter_mut()
+        .map(|queue| queue.len())
+        .sum();
+
     render_mesh_instances.clear();
+    render_mesh_instances.reserve(extracted_instance_count);
+
     for queue in render_mesh_instance_queues.iter_mut() {
         for (entity, render_mesh_instance) in queue.drain(..) {
             render_mesh_instances.insert(entity.into(), render_mesh_instance);
