@@ -1930,7 +1930,7 @@ pub fn extract_meshes_for_cpu_building(
 
             let previous_world_from_local = previous_transform
                 .map(|previous_transform| previous_transform.0)
-                .unwrap_or(world_from_local);
+                .unwrap_or_else(|| world_from_local.into());
 
             queue.push((
                 entity,
