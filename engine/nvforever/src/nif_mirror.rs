@@ -370,16 +370,16 @@ type DrawnMaterials<'w, 's> = Query<
 type EmitterSummary = (String, Option<String>, [f32; 21]);
 
 /// Refresh a cached emitter summary without discarding its owned string buffers.
-fn update_emitter_summary(summaries: &mut Vec<EmitterSummary>, index: &mut usize, name: &str, object: Option<&str>, values: [f32; 21]) {
-    if let Some((name, object, old_values)) = summaries.get_mut(*index) {
-        name.clone_into(name);
-        match (&mut *object, &object) {
-            (Some(old), Some(new)) => old.clone_from(new),
+fn update_emitter_summary(summaries: &mut Vec<EmitterSummary>, index: &mut usize, node_name: &str, object_name: Option<&str>, values: [f32; 21]) {
+    if let Some((cached_name, cached_object, old_values)) = summaries.get_mut(*index) {
+        cached_name.clone_from(&node_name.to_owned());
+        match (cached_object, object_name) {
+            (Some(old), Some(new)) => old.clone_from(&new.to_owned()),
             (slot, value) => *slot = value.map(str::to_owned),
         }
         *old_values = values;
     } else {
-        summaries.push((name.to_owned(), object.map(str::to_owned), values));
+        summaries.push((node_name.to_owned(), object_name.map(str::to_owned), values));
     }
     *index += 1;
 }
