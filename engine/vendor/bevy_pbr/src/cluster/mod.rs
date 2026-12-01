@@ -402,6 +402,10 @@ pub fn extract_clusters_for_cpu_clustering(
     >,
     global_cluster_settings: Extract<Res<GlobalClusterSettings>>,
 ) {
+    // Keep CPU cluster extraction separately visible in trace captures so its
+    // entity mapping and per-view stream construction can be measured.
+    #[cfg(feature = "trace")]
+    let _cpu_cluster_extract_span = tracing::info_span!("cluster_cpu_extract").entered();
     for (entity, clusters, camera) in &views {
         let mut entity_commands = commands
             .get_entity(entity)
@@ -502,6 +506,9 @@ pub fn prepare_clusters_for_cpu_clustering(
         maybe_view_clusters_bindings,
     ) in &mut views
     {
+        // Separate CPU cluster buffer construction from extraction in profiling.
+        #[cfg(feature = "trace")]
+        let _cpu_cluster_prepare_span = tracing::info_span!("cluster_cpu_prepare").entered();
         // Keep the per-view bindings and their CPU-side buffer capacity alive
         // across frames. Recreating these every frame discarded the vectors
         // backing storage-buffer data and forced avoidable allocations.
