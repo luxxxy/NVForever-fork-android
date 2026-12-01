@@ -504,6 +504,7 @@ pub fn prepare_clusters_for_cpu_clustering(
     render_queue: Res<RenderQueue>,
     mesh_pipeline: Res<MeshPipeline>,
     global_clusterable_object_meta: Res<GlobalClusterableObjectMeta>,
+    mut clusterable_index_cache: Local<EntityHashMap<Option<usize>>>,
     mut views: Query<(
         Entity,
         &ExtractedClusterableObjects,
@@ -512,6 +513,7 @@ pub fn prepare_clusters_for_cpu_clustering(
         Option<&mut ViewClusterBindings>,
     )>,
 ) {
+    clusterable_index_cache.clear();
     let render_device = render_device.into_inner();
     let supports_storage_buffers = matches!(
         mesh_pipeline.clustered_forward_buffer_binding_type,
@@ -552,9 +554,15 @@ pub fn prepare_clusters_for_cpu_clustering(
 
                 ExtractedClusterableObjectElement::Light(entity)
                 | ExtractedClusterableObjectElement::Decal(entity) => {
-                    if let Some(clusterable_object_index) =
-                        global_clusterable_object_meta.entity_to_index.get(entity)
-                    {
+                    let clusterable_object_index = *clusterable_index_cache
+                        .entry(*entity)
+                        .or_insert_with(|| {
+                            global_clusterable_object_meta
+                                .entity_to_index
+                                .get(entity)
+                                .copied()
+                        });
+                    if let Some(clusterable_object_index) = clusterable_object_index {
                         if view_clusters_bindings.n_indices() >= ViewClusterBindings::MAX_INDICES
                             && !supports_storage_buffers
                         {
@@ -564,7 +572,7 @@ pub fn prepare_clusters_for_cpu_clustering(
                             );
                             break;
                         }
-                        view_clusters_bindings.push_index(*clusterable_object_index);
+                        view_clusters_bindings.push_index(clusterable_object_index);
                     } else {
                         // This should never happen. The appropriate systems
                         // should have populated
