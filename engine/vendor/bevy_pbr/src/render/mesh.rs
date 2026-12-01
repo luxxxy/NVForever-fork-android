@@ -1903,7 +1903,7 @@ pub fn extract_meshes_for_cpu_building(
                 lod_index = render_visibility_ranges.lod_index_for_entity(entity.into());
             }
 
-            let world_from_local = transform.affine();
+            let world_from_local: Affine3 = transform.affine().into();
             let mesh_flags = MeshFlags::from_components(
                 &world_from_local,
                 lod_index,
@@ -2236,7 +2236,7 @@ fn extract_mesh_for_gpu_building(
     }
 
     // Calculate the mesh flags.
-    let world_from_local = transform.affine();
+    let world_from_local: Affine3 = transform.affine().into();
     let mesh_flags = MeshFlags::from_components(
         &world_from_local,
         lod_index,
