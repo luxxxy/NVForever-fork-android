@@ -618,16 +618,39 @@ impl ViewClusterBindings {
     }
 
     pub fn clear(&mut self) {
+        // Uniform buffers use fixed-size arrays, but only the entries written
+        // in the previous frame can contain stale data. Clear those entries
+        // rather than zeroing both maximum-sized arrays on every frame.
+        let previous_index_count = self.n_indices;
+        let previous_offset_count = self.n_offsets;
         self.n_indices = 0;
         self.n_offsets = 0;
+
         match &mut self.buffers {
             ViewClusterBuffers::Uniform {
                 clusterable_object_index_lists,
                 cluster_offsets_and_counts,
             } => {
-                *clusterable_object_index_lists.get_mut().data =
-                    [UVec4::ZERO; Self::MAX_UNIFORM_ITEMS];
-                *cluster_offsets_and_counts.get_mut().data = [UVec4::ZERO; Self::MAX_UNIFORM_ITEMS];
+                let used_index_vectors = (previous_index_count + 15) / 16;
+                let used_offset_vectors = (previous_offset_count + 3) / 4;
+
+                for value in clusterable_object_index_lists
+                    .get_mut()
+                    .data
+                    .iter_mut()
+                    .take(used_index_vectors)
+                {
+                    *value = UVec4::ZERO;
+                }
+
+                for value in cluster_offsets_and_counts
+                    .get_mut()
+                    .data
+                    .iter_mut()
+                    .take(used_offset_vectors)
+                {
+                    *value = UVec4::ZERO;
+                }
             }
             ViewClusterBuffers::Storage {
                 clusterable_object_index_lists,
