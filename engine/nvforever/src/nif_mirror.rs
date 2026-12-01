@@ -1258,7 +1258,7 @@ fn mirror_game(
             if view != ModelView::FirstPerson {
                 if let Some(p) = particles.as_deref_mut() {
                     crate::particles::for_each_placed_system(p, r.0, |d| {
-                        update_emitter_summary(&mut systems_scratch, &mut system_count, &d.name, d.emitter.object.as_deref(), crate::particles::script_values(d));
+                        update_emitter_summary(systems_scratch, &mut system_count, &d.name, d.emitter.object.as_deref(), crate::particles::script_values(d));
                     });
                 }
             }
