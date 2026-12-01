@@ -83,6 +83,8 @@ pub fn batch_and_prepare_sorted_render_phase<I, GBD>(
     GBD: GetBatchData,
 {
     let system_param_item = param.into_inner();
+    #[cfg(feature = "trace")]
+    let _cpu_sorted_batch_span = tracing::info_span!("cpu_mesh_batch_sorted").entered();
 
     // We only process CPU-built batch data in this function.
     // Reserve once from the phase sizes instead of allowing the instance byte
@@ -118,6 +120,8 @@ pub fn batch_and_prepare_binned_render_phase<BPI, GFBD>(
     GFBD: GetFullBatchData,
 {
     let system_param_item = param.into_inner();
+    #[cfg(feature = "trace")]
+    let _cpu_binned_batch_span = tracing::info_span!("cpu_mesh_batch_binned").entered();
     let expected_instances = phases
         .values()
         .map(|phase| {
