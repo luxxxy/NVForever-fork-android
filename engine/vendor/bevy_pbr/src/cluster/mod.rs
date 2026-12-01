@@ -426,7 +426,20 @@ pub fn extract_clusters_for_cpu_clustering(
             }
         };
 
-        let mut data = vec![];
+        // Cluster counts give an upper bound for the extracted stream: one header per
+        // cluster plus each listed clusterable object. Reserve once so dense scenes don't
+        // repeatedly grow this per-view command vector while walking the clusters.
+        let expected_elements = clusterable_objects.iter().fold(0usize, |total, cluster_objects| {
+            let counts = cluster_objects.counts;
+            let objects = (counts.point_lights as usize)
+                .saturating_add(counts.spot_lights as usize)
+                .saturating_add(counts.rect_lights as usize)
+                .saturating_add(counts.reflection_probes as usize)
+                .saturating_add(counts.irradiance_volumes as usize)
+                .saturating_add(counts.decals as usize);
+            total.saturating_add(1).saturating_add(objects)
+        });
+        let mut data = Vec::with_capacity(expected_elements);
         for cluster_objects in clusterable_objects {
             data.push(ExtractedClusterableObjectElement::ClusterHeader(
                 cluster_objects.counts,
