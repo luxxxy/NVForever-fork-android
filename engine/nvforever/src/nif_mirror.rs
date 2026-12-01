@@ -1235,14 +1235,28 @@ fn mirror_game(
                 (Some(d), Some(model)) => props.entry(model.to_string()).or_insert_with(|| property_table(d, model)),
                 _ => &empty_props,
             };
-            systems_scratch.clear();
+            // Refill summaries in place: clearing the Vec would drop each owned
+            // node/object String and force fresh allocations on the next frame.
+            let mut system_count = 0;
             if view != ModelView::FirstPerson {
                 if let Some(p) = particles.as_deref_mut() {
                     crate::particles::for_each_placed_system(p, r.0, |d| {
-                        systems_scratch.push((d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d)));
+                        let values = crate::particles::script_values(d);
+                        if let Some((name, object, old_values)) = systems_scratch.get_mut(system_count) {
+                            name.clone_from(&d.name);
+                            match (&mut *object, &d.emitter.object) {
+                                (Some(old), Some(new)) => old.clone_from(new),
+                                (slot, value) => *slot = value.clone(),
+                            }
+                            *old_values = values;
+                        } else {
+                            systems_scratch.push((d.name.clone(), d.emitter.object.clone(), values));
+                        }
+                        system_count += 1;
                     });
                 }
             }
+            systems_scratch.truncate(system_count);
             walk_into(root, &nodes, &rig, walked_scratch, walk_stack_scratch);
             fill_subtree_ends(walked_scratch, subtree_ends_scratch, subtree_ancestors_scratch);
             fill_node_bounds(walked_scratch, &globals, &boxes, node_bounds_scratch);
