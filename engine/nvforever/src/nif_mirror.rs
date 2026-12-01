@@ -857,7 +857,7 @@ fn mirror_game(
         attachment_stencil, props, files, watched, seen_watched, wanted,
         wanted_names, wanted_refs, edits_rest, made_now,
         walked_scratch, walk_stack_scratch, subtree_ends_scratch, subtree_ancestors_scratch,
-        node_bounds_scratch, mut systems_scratch, attached_emitters_scratch, attached_emitters_seen, seen_names_scratch,
+        node_bounds_scratch, ref mut systems_scratch, attached_emitters_scratch, attached_emitters_seen, seen_names_scratch,
     } = mem;
     game.scene.use_separate_player_models();
     let edits = game.scene.take_targeted_edits();
