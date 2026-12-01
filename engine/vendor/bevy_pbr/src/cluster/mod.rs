@@ -394,6 +394,7 @@ pub fn gpu_clustering_is_enabled(global_cluster_settings: Res<GlobalClusterSetti
 /// Extracts the clusters that the CPU produced into the render world.
 pub fn extract_clusters_for_cpu_clustering(
     mut commands: Commands,
+    mut extracted_objects: Query<&mut ExtractedClusterableObjects>,
     views: Extract<Query<(RenderEntity, &Clusters, &Camera)>>,
     mapper: Extract<
         Query<
@@ -439,7 +440,19 @@ pub fn extract_clusters_for_cpu_clustering(
                 .saturating_add(counts.decals as usize);
             total.saturating_add(1).saturating_add(objects)
         });
-        let mut data = Vec::with_capacity(expected_elements);
+        // Reuse the render-world component's stream allocation across frames. The
+        // previous implementation replaced the component every frame, discarding
+        // its Vec capacity even when the cluster count was stable.
+        let mut existing = extracted_objects.get_mut(entity).ok();
+        let mut new_data = Vec::new();
+        let data = if let Some(existing) = existing.as_mut() {
+            existing.data.clear();
+            existing.data.reserve(expected_elements);
+            &mut existing.data
+        } else {
+            new_data.reserve(expected_elements);
+            &mut new_data
+        };
         for cluster_objects in clusterable_objects {
             data.push(ExtractedClusterableObjectElement::ClusterHeader(
                 cluster_objects.counts,
@@ -500,10 +513,10 @@ pub fn extract_clusters_for_cpu_clustering(
             }
         }
 
-        entity_commands.insert((
-            ExtractedClusterableObjects { data },
-            ExtractedClusterConfig::from(clusters),
-        ));
+        if existing.is_none() {
+            entity_commands.insert(ExtractedClusterableObjects { data: new_data });
+        }
+        entity_commands.insert(ExtractedClusterConfig::from(clusters));
     }
 
     commands.insert_resource(global_cluster_settings.clone());
