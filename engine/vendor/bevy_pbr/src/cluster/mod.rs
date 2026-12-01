@@ -481,11 +481,12 @@ pub fn prepare_clusters_for_cpu_clustering(
     render_queue: Res<RenderQueue>,
     mesh_pipeline: Res<MeshPipeline>,
     global_clusterable_object_meta: Res<GlobalClusterableObjectMeta>,
-    views: Query<(
+    mut views: Query<(
         Entity,
         &ExtractedClusterableObjects,
         Option<&RenderViewLightProbes<EnvironmentMapLight>>,
         Option<&RenderViewLightProbes<IrradianceVolume>>,
+        Option<&mut ViewClusterBindings>,
     )>,
 ) {
     let render_device = render_device.into_inner();
@@ -493,9 +494,26 @@ pub fn prepare_clusters_for_cpu_clustering(
         mesh_pipeline.clustered_forward_buffer_binding_type,
         BufferBindingType::Storage { .. }
     );
-    for (entity, extracted_clusters, maybe_environment_maps, maybe_irradiance_volumes) in &views {
-        let mut view_clusters_bindings =
-            ViewClusterBindings::new(mesh_pipeline.clustered_forward_buffer_binding_type);
+    for (
+        entity,
+        extracted_clusters,
+        maybe_environment_maps,
+        maybe_irradiance_volumes,
+        maybe_view_clusters_bindings,
+    ) in &mut views
+    {
+        // Keep the per-view bindings and their CPU-side buffer capacity alive
+        // across frames. Recreating these every frame discarded the vectors
+        // backing storage-buffer data and forced avoidable allocations.
+        let mut new_view_clusters_bindings = None;
+        let view_clusters_bindings = if let Some(bindings) = maybe_view_clusters_bindings {
+            bindings
+        } else {
+            new_view_clusters_bindings = Some(ViewClusterBindings::new(
+                mesh_pipeline.clustered_forward_buffer_binding_type,
+            ));
+            new_view_clusters_bindings.as_mut().unwrap()
+        };
         view_clusters_bindings.clear();
 
         for record in &extracted_clusters.data {
@@ -577,7 +595,11 @@ pub fn prepare_clusters_for_cpu_clustering(
 
         view_clusters_bindings.write_buffers(render_device, &render_queue);
 
-        commands.entity(entity).insert(view_clusters_bindings);
+        // Only add the component on the first frame for this view. Existing
+        // components are updated in place on subsequent frames.
+        if let Some(bindings) = new_view_clusters_bindings {
+            commands.entity(entity).insert(bindings);
+        }
     }
 }
 
