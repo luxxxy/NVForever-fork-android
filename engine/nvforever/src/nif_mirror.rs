@@ -372,9 +372,10 @@ type EmitterSummary = (String, Option<String>, [f32; 21]);
 /// Refresh a cached emitter summary without discarding its owned string buffers.
 fn update_emitter_summary(summaries: &mut Vec<EmitterSummary>, index: &mut usize, node_name: &str, object_name: Option<&str>, values: [f32; 21]) {
     if let Some((cached_name, cached_object, old_values)) = summaries.get_mut(*index) {
-        cached_name.clone_from(&node_name.to_owned());
+        cached_name.clear();
+        cached_name.push_str(node_name);
         match (cached_object, object_name) {
-            (Some(old), Some(new)) => old.clone_from(&new.to_owned()),
+            (Some(old), Some(new)) => { old.clear(); old.push_str(new); },
             (slot, value) => *slot = value.map(str::to_owned),
         }
         *old_values = values;
