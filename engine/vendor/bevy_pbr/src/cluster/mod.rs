@@ -506,14 +506,15 @@ pub fn prepare_clusters_for_cpu_clustering(
         // across frames. Recreating these every frame discarded the vectors
         // backing storage-buffer data and forced avoidable allocations.
         let mut new_view_clusters_bindings = None;
-        let view_clusters_bindings = if let Some(bindings) = maybe_view_clusters_bindings {
-            bindings
-        } else {
-            new_view_clusters_bindings = Some(ViewClusterBindings::new(
-                mesh_pipeline.clustered_forward_buffer_binding_type,
-            ));
-            new_view_clusters_bindings.as_mut().unwrap()
-        };
+        let view_clusters_bindings: &mut ViewClusterBindings =
+            if let Some(mut bindings) = maybe_view_clusters_bindings {
+                &mut *bindings
+            } else {
+                new_view_clusters_bindings = Some(ViewClusterBindings::new(
+                    mesh_pipeline.clustered_forward_buffer_binding_type,
+                ));
+                new_view_clusters_bindings.as_mut().unwrap()
+            };
         view_clusters_bindings.clear();
 
         for record in &extracted_clusters.data {
