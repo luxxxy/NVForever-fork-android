@@ -373,6 +373,7 @@ type ClusterExtractionMapperQueryFilter = Or<(
     With<IrradianceVolume>,
     With<ClusteredDecal>,
 )>;
+type ClusterExtractionMapperCacheValue = (Option<Entity>, bool, bool, bool, bool, bool, bool);
 
 /// A run condition that tests whether GPU clustering is enabled.
 ///
@@ -401,7 +402,9 @@ pub fn extract_clusters_for_cpu_clustering(
         >,
     >,
     global_cluster_settings: Extract<Res<GlobalClusterSettings>>,
+    mut mapper_cache: Local<EntityHashMap<Option<ClusterExtractionMapperCacheValue>>>,
 ) {
+    mapper_cache.clear();
     // Keep CPU cluster extraction separately visible in trace captures so its
     // entity mapping and per-view stream construction can be measured.
     #[cfg(feature = "trace")]
@@ -429,17 +432,33 @@ pub fn extract_clusters_for_cpu_clustering(
                 cluster_objects.counts,
             ));
             for clusterable_entity in cluster_objects.iter() {
-                let Ok((
+                // Cluster objects commonly occur in many spatial clusters. Resolve their
+                // ECS mapper query once per frame, then reuse the compact flags and render
+                // entity for every subsequent cluster occurrence.
+                let cached = mapper_cache.entry(*clusterable_entity).or_insert_with(|| {
+                    mapper.get(*clusterable_entity).ok().map(
+                        |(maybe_render_entity, (point, spot, rect, probe, volume, decal))| {
+                            (
+                                maybe_render_entity.map(|render_entity| **render_entity),
+                                point,
+                                spot,
+                                rect,
+                                probe,
+                                volume,
+                                decal,
+                            )
+                        },
+                    )
+                });
+                let Some((
                     maybe_render_entity,
-                    (
-                        is_point_light,
-                        is_spot_light,
-                        is_rect_light,
-                        is_reflection_probe,
-                        is_irradiance_volume,
-                        is_clustered_decal,
-                    ),
-                )) = mapper.get(*clusterable_entity)
+                    is_point_light,
+                    is_spot_light,
+                    is_rect_light,
+                    is_reflection_probe,
+                    is_irradiance_volume,
+                    is_clustered_decal,
+                )) = cached.as_ref()
                 else {
                     error!(
                         "Couldn't find clustered object {:?} in the main world",
@@ -449,18 +468,18 @@ pub fn extract_clusters_for_cpu_clustering(
                 };
 
                 if let Some(render_entity) = maybe_render_entity {
-                    if is_clustered_decal {
-                        data.push(ExtractedClusterableObjectElement::Decal(**render_entity));
-                    } else if is_point_light || is_spot_light || is_rect_light {
-                        data.push(ExtractedClusterableObjectElement::Light(**render_entity));
+                    if *is_clustered_decal {
+                        data.push(ExtractedClusterableObjectElement::Decal(*render_entity));
+                    } else if *is_point_light || *is_spot_light || *is_rect_light {
+                        data.push(ExtractedClusterableObjectElement::Light(*render_entity));
                     }
                 }
-                if is_reflection_probe {
+                if *is_reflection_probe {
                     data.push(ExtractedClusterableObjectElement::ReflectionProbe(
                         MainEntity::from(*clusterable_entity),
                     ));
                 }
-                if is_irradiance_volume {
+                if *is_irradiance_volume {
                     data.push(ExtractedClusterableObjectElement::IrradianceVolume(
                         MainEntity::from(*clusterable_entity),
                     ));
