@@ -508,7 +508,7 @@ pub fn prepare_clusters_for_cpu_clustering(
         let mut new_view_clusters_bindings = None;
         let view_clusters_bindings: &mut ViewClusterBindings =
             if let Some(mut bindings) = maybe_view_clusters_bindings {
-                &mut *bindings
+                bindings.into_inner()
             } else {
                 new_view_clusters_bindings = Some(ViewClusterBindings::new(
                     mesh_pipeline.clustered_forward_buffer_binding_type,
