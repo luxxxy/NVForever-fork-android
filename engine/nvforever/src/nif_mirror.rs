@@ -370,17 +370,16 @@ type DrawnMaterials<'w, 's> = Query<
 type EmitterSummary = (String, Option<String>, [f32; 21]);
 
 /// Refresh a cached emitter summary without discarding its owned string buffers.
-fn update_emitter_summary(summaries: &mut Vec<EmitterSummary>, index: &mut usize, d: &crate::particles::ParticleSystemDef) {
-    let values = crate::particles::script_values(d);
+fn update_emitter_summary(summaries: &mut Vec<EmitterSummary>, index: &mut usize, name: &str, object: Option<&str>, values: [f32; 21]) {
     if let Some((name, object, old_values)) = summaries.get_mut(*index) {
-        name.clone_from(&d.name);
-        match (&mut *object, &d.emitter.object) {
+        name.clone_into(name);
+        match (&mut *object, &object) {
             (Some(old), Some(new)) => old.clone_from(new),
-            (slot, value) => *slot = value.clone(),
+            (slot, value) => *slot = value.map(str::to_owned),
         }
         *old_values = values;
     } else {
-        summaries.push((d.name.clone(), d.emitter.object.clone(), values));
+        summaries.push((name.to_owned(), object.map(str::to_owned), values));
     }
     *index += 1;
 }
@@ -1258,7 +1257,7 @@ fn mirror_game(
             if view != ModelView::FirstPerson {
                 if let Some(p) = particles.as_deref_mut() {
                     crate::particles::for_each_placed_system(p, r.0, |d| {
-                        update_emitter_summary(&mut systems_scratch, &mut system_count, d);
+                        update_emitter_summary(&mut systems_scratch, &mut system_count, &d.name, d.emitter.object.as_deref(), crate::particles::script_values(d));
                     });
                 }
             }
@@ -1276,7 +1275,7 @@ fn mirror_game(
                             let summaries = attached_emitters_scratch.entry(owner).or_default();
                             let mut count = 0;
                             crate::particles::for_each_instance_system(p, owner, |d| {
-                                update_emitter_summary(summaries, &mut count, d);
+                                update_emitter_summary(summaries, &mut count, &d.name, d.emitter.object.as_deref(), crate::particles::script_values(d));
                             });
                             summaries.truncate(count);
                         }
