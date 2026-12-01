@@ -571,6 +571,17 @@ pub fn prepare_clusters_for_cpu_clustering(
             };
         view_clusters_bindings.clear();
 
+        // The extracted stream has one header per cluster and one entry per
+        // clustered object. Reserve both storage vectors before the hot push
+        // loop so a dense view does not repeatedly grow either allocation.
+        let expected_offsets = extracted_clusters
+            .data
+            .iter()
+            .filter(|record| matches!(record, ExtractedClusterableObjectElement::ClusterHeader(_)))
+            .count();
+        let expected_indices = extracted_clusters.data.len() - expected_offsets;
+        view_clusters_bindings.reserve_cpu_data(expected_indices, expected_offsets);
+
         for record in &extracted_clusters.data {
             match record {
                 ExtractedClusterableObjectElement::ClusterHeader(counts) => {
@@ -720,6 +731,19 @@ impl ViewClusterBindings {
                 clusterable_object_index_lists.get_mut().data.clear();
                 cluster_offsets_and_counts.get_mut().data.clear();
             }
+        }
+    }
+
+    /// Preallocates CPU-built cluster storage without changing logical lengths.
+    /// Uniform-backed views use fixed-size arrays and need no reservation.
+    fn reserve_cpu_data(&mut self, indices: usize, clusters: usize) {
+        if let ViewClusterBuffers::Storage {
+            clusterable_object_index_lists,
+            cluster_offsets_and_counts,
+        } = &mut self.buffers
+        {
+            clusterable_object_index_lists.get_mut().data.reserve(indices);
+            cluster_offsets_and_counts.get_mut().data.reserve(clusters);
         }
     }
 
