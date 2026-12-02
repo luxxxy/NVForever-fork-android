@@ -15,7 +15,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, T
 use bevy::asset::AssetHandleProvider;
 use fnv_dds::{to_rgba8, Dds, Format};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 /// The interpretation requested by a texture consumer. Linear data is never
@@ -273,7 +273,7 @@ static ANISOTROPY: AtomicU16 = AtomicU16::new(8);
 
 /// Maximum dimension of DDS textures uploaded to the GPU. Lower settings select a
 /// smaller authored mip level, preserving the original mip chain and filtering.
-static MAX_TEXTURE_DIMENSION: AtomicU32 = AtomicU32::new(2048);
+static MAX_TEXTURE_DIMENSION: AtomicU32 = AtomicU32::new(4096);
 
 pub fn texture_max_dimension() -> u32 {
     MAX_TEXTURE_DIMENSION.load(Ordering::Relaxed)
