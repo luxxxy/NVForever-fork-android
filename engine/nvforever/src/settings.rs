@@ -1156,7 +1156,7 @@ fn register_graphics(app: &mut App) {
     // Texture resolution cap: skip the largest DDS mip levels before GPU upload.
     add_choice_list(
         app,
-        Setting { key: "texture-quality", group: GROUP_GRAPHICS, label: "Texture quality", note: "Caps the largest texture dimension. Lower settings skip the largest mip levels when loading DDS textures, reducing GPU memory use. Existing textures are replaced as cells load; restart for a complete refresh.", switches: "--graphics", get: |_| false, set: |_, _| {}, slider: None },
+        Setting { key: "texture-quality", group: GROUP_GRAPHICS, label: "Texture quality", note: "Limits DDS texture size to reduce GPU memory use. Existing textures update as cells load; restart to refresh all.", switches: "--graphics", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList {
             names: |_| ["Low", "Medium", "High", "Ultra"].iter().map(|s| s.to_string()).collect(),
             chosen: texture_quality_chosen,
