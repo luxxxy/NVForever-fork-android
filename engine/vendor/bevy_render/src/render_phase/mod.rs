@@ -2315,7 +2315,22 @@ pub fn sort_phase_system<I>(
         // per-item sort keys (which can include view-space distance work) and invoking
         // the sort implementation when there is nothing to reorder.
         if phase.items.len() > 1 {
+            // Keep key generation and ordering separately visible in trace captures:
+            // distance calculation and sorting have different CPU cost profiles.
+            #[cfg(feature = "trace")]
+            {
+                let _span = bevy_log::info_span!("render_phase_recalculate_sort_keys").entered();
+                phase.recalculate_sort_keys(view);
+            }
+            #[cfg(not(feature = "trace"))]
             phase.recalculate_sort_keys(view);
+
+            #[cfg(feature = "trace")]
+            {
+                let _span = bevy_log::info_span!("render_phase_sort").entered();
+                phase.sort();
+            }
+            #[cfg(not(feature = "trace"))]
             phase.sort();
         }
     }
