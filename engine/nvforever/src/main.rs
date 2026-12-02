@@ -2145,8 +2145,16 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Android handles controllers natively via ControllerDevices.java; gilrs does not support Android.
     #[cfg(target_os = "android")]
     let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
-    app.add_plugins(default_plugins)
-    .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, keep_awake::KeepAwakePlugin, hdr::HdrPlugin))
+    app.add_plugins(default_plugins);
+    // Keep simulation and render scheduling from serializing on Android. Bevy's
+    // pipelined renderer runs render-world work on its own thread while the next
+    // main-world frame is simulated; this is the mobile CPU-overlap path.
+    #[cfg(target_os = "android")]
+    {
+        app.add_plugins(bevy::render::pipelined_rendering::PipelinedRenderingPlugin);
+        info!("Android CPU render scheduling: pipelined render thread enabled");
+    }
+    app.add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, keep_awake::KeepAwakePlugin, hdr::HdrPlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
     .add_plugins(night_sky::NightSkyPlugin)
