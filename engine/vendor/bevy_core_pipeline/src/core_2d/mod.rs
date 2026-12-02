@@ -367,6 +367,8 @@ impl SortedPhaseItem for Transparent2d {
 
     #[inline]
     fn sort(items: &mut IndexMap<(Entity, MainEntity), Transparent2d, EntityHash>) {
+        // The shared render-phase scheduler checks ordering before calling this
+        // method, so keep this fallback focused on the required stable sort.
         items.sort_by_key(|_, item| item.sort_key());
     }
 

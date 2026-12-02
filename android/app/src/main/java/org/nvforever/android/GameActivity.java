@@ -228,6 +228,8 @@ public final class GameActivity extends NativeActivity {
     public String gyroSample(String command) { return gyro == null ? "" : gyro.poll(command); }
     public String touchSafeBottom() { return Float.toString(touchBottomDp); }
     public String touchSafeInsets() { return touchInsetsSnapshot; }
+    /** Android's authoritative app-private files directory; Bevy may not expose internal_data_path on every device. */
+    public String internalFilesDirectory() { java.io.File files = getFilesDir(); return files == null ? "" : files.getAbsolutePath(); }
     public String startupArgs() { String args = getIntent().getStringExtra("args"); return args == null ? "[]" : args; }
     public String restartEngine(String args) {
         try {

@@ -585,7 +585,7 @@ struct Stats {
     /// When each present was handed over (the generated frame's, then the real one's).
     presents: std::sync::Arc<Mutex<Vec<Instant>>>,
     /// The swapchain calls' totals when the period began (bevy_render `SWAPCHAIN_WAITS`).
-    waits: (u64, u64, u64, u64),
+    waits: (u64, u64, u64, u64, u64, u64),
     /// Time in the generated frame's presents over the period.
     generated_present_nanos: AtomicU64,
 }
@@ -1168,7 +1168,7 @@ fn log_stats(mut stats: ResMut<Stats>, presenters: Res<Presenters>) {
     });
     // The time in the swapchain's calls over the period, per real frame, and the presenter's.
     let now = bevy::render::view::SWAPCHAIN_WAITS.totals();
-    let (p, pn, a, an) = (now.0 - stats.waits.0, now.1 - stats.waits.1, now.2 - stats.waits.2, now.3 - stats.waits.3);
+    let (p, pn, a, an) = (now.0 - stats.waits.0, now.1 - stats.waits.1, now.3 - stats.waits.3, now.4 - stats.waits.4);
     stats.waits = now;
     let per_frame = |nanos: u64| nanos as f64 / 1e6 / real.max(1) as f64;
     let generated_present = stats.generated_present_nanos.swap(0, Ordering::Relaxed);

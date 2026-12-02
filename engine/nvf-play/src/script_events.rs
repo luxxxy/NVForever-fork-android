@@ -12,7 +12,7 @@ use fnv_sim::inventory::Inventory;
 use fnv_sim::world::{Activation, Outcome};
 use fnv_sim::FormId;
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// What the engine does after script events.
 #[derive(Debug, Clone, PartialEq)]
@@ -274,35 +274,34 @@ pub fn effects(events: &[Event], skip: &BTreeSet<usize>, ctx: &dyn EffectCtx) ->
 pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear_before: usize, ctx: &dyn EffectCtx) -> Vec<ScriptEffect> {
     let mut out = Vec::new();
     let mut added: Vec<(FormId, i32)> = Vec::new();
+    let mut added_indices: HashMap<FormId, usize> = HashMap::new();
     let player = FormId::PLAYER_REF;
     let push_notify = |out: &mut Vec<ScriptEffect>, idx: usize, note: Note| {
         if idx >= clear_before {
             out.push(ScriptEffect::Notify(note));
         }
     };
-    // Objectives this batch shows, by quest: the game's state already has them, so
-    // whether a quest was listed before is asked without them.
-    let shown = |q: FormId| -> Vec<i32> {
-        let on = |e: &Event| match e.kind {
-            EventKind::ObjectiveDisplayed { quest, index, on: true } if quest == q => Some(index),
-            _ => None,
-        };
-        events.iter().filter_map(on).collect()
-    };
+    // Objectives this batch shows, grouped once by quest. The old per-objective
+    // scan rebuilt the same Vec for every displayed objective, making busy quest batches
+    // quadratic in event count and repeatedly allocating temporary vectors.
+    let mut shown_by_quest: HashMap<FormId, Vec<i32>> = HashMap::new();
+    for event in events {
+        if let EventKind::ObjectiveDisplayed { quest, index, on: true } = event.kind {
+            shown_by_quest.entry(quest).or_default().push(index);
+        }
+    }
     // Items the player picked up by an activation in this batch (by hand or by a
     // script's Activate): `crate::world_sounds` sounds those pick-ups itself.
-    let picked_up: BTreeSet<FormId> = events
-        .iter()
-        .filter_map(|e| match &e.kind {
-            EventKind::Activated { by, outcome: Some(o), .. } if *by == player => match activation_from_json(o)?.outcome {
-                Outcome::PickedUp { item, .. } => Some(item),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
+    // Only the caps pickup is queried below; avoid building an ordered set of
+    // every picked-up item for a single membership test.
+    let caps_picked_up = events.iter().any(|e| match &e.kind {
+        EventKind::Activated { by, outcome: Some(o), .. } if *by == player => {
+            matches!(activation_from_json(o).map(|a| a.outcome), Some(Outcome::PickedUp { item: CAPS, .. }))
+        }
+        _ => false,
+    });
     let mut caps_sound = false;
-    let mut announced = BTreeSet::new();
+    let mut announced = HashSet::new();
     let changed = |out: &mut Vec<ScriptEffect>, r: FormId| {
         out.push(ScriptEffect::RefChanged(r.0));
         for c in ctx.enable_children(r) {
@@ -404,7 +403,7 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
             EventKind::ObjectiveDisplayed { quest, index, on: true } => {
                 let Some(text) = ctx.objective_text(*quest, *index).filter(|t| !t.trim().is_empty()) else { continue };
                 let Some(name) = ctx.quest_title(*quest).filter(|n| !n.trim().is_empty()) else { continue };
-                if announced.insert(*quest) && !ctx.quest_listed(*quest, &shown(*quest)) {
+                if announced.insert(*quest) && !ctx.quest_listed(*quest, shown_by_quest.get(quest).map_or(&[], Vec::as_slice)) {
                     out.push(ScriptEffect::Quest(QuestNotice::Added(name)));
                 }
                 out.push(ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: quest.0, text, completed: false }])));
@@ -422,16 +421,18 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
             // The player's tweak: no line for caps [design: docs/design/tweaks.md]; the
             // sound still plays.
             EventKind::ItemAdded { to, item: CAPS, silent: false, .. } if *to == player && ctx.tweaks().is_some_and(|t| t.no_caps_added_message) => {
-                caps_sound |= !picked_up.contains(&CAPS);
+                caps_sound |= !caps_picked_up;
             }
             EventKind::ItemAdded { to, item, count, silent: false } if *to == player => {
                 // Caps a script gave: their pick-up sound, as caps taken by hand
                 // [hypothesis: the original plays it; player report R-BR8PUBD2, #3095].
-                caps_sound |= *item == CAPS && !picked_up.contains(&CAPS);
+                caps_sound |= *item == CAPS && !caps_picked_up;
                 if i >= clear_before {
-                    match added.iter_mut().find(|(i, _)| i == item) {
-                        Some((_, n)) => *n += count,
-                        None => added.push((*item, *count)),
+                    if let Some(&at) = added_indices.get(item) {
+                        added[at].1 += count;
+                    } else {
+                        added_indices.insert(*item, added.len());
+                        added.push((*item, *count));
                     }
                 }
             }

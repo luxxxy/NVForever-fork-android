@@ -963,18 +963,23 @@ where
             // The slab may have been refilled since it was marked empty, because
             // a reallocated object usually lands back in the hole it just left.
             // Destroying the slab here would take live data with it, so skip.
-            if let Some(Slab::General(general_slab)) = self.slabs.get(&empty_slab)
-                && !general_slab.is_empty()
-            {
-                continue;
-            }
-
-            self.slab_layouts.values_mut().for_each(|slab_ids| {
-                let idx = slab_ids.iter().position(|&slab_id| slab_id == empty_slab);
-                if let Some(idx) = idx {
-                    slab_ids.remove(idx);
+            let layout = match self.slabs.get(&empty_slab) {
+                Some(Slab::General(general_slab)) if general_slab.is_empty() => {
+                    Some(general_slab.element_layout.clone())
                 }
-            });
+                Some(Slab::General(_)) => continue,
+                Some(Slab::LargeObject(_)) => None,
+                None => continue,
+            };
+
+            // General slabs are indexed by their element layout, so only inspect
+            // the matching slab list instead of scanning every layout.
+            if let Some(layout) = layout
+                && let Some(slab_ids) = self.slab_layouts.get_mut(&layout)
+                && let Some(idx) = slab_ids.iter().position(|&slab_id| slab_id == empty_slab)
+            {
+                slab_ids.remove(idx);
+            }
             self.slabs.remove(&empty_slab);
         }
     }

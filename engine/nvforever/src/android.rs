@@ -40,9 +40,13 @@ pub fn prepare() -> Result<Vec<String>, String> {
     let app = bevy::android::ANDROID_APP
         .get()
         .ok_or("Android activity is not ready")?;
-    let files = app
-        .internal_data_path()
-        .ok_or("Android internal files directory is unavailable")?;
+    // Android Context.getFilesDir() is authoritative. Bevy's optional internal_data_path()
+    // is unset on some Android lifecycle/device combinations even though the app-private
+    // directory exists; using it here aborts before the first frame.
+    let files = std::path::PathBuf::from(activity_string("internalFilesDirectory", None)?);
+    if !files.is_absolute() || !files.is_dir() {
+        return Err("Android app-private files directory is unavailable".into());
+    }
     // Before the engine starts any threads. Saves/logs and the imported game are separate.
     std::env::set_var("NVFOREVER_HOME", files.join("home"));
     std::env::set_var("NVF_REPORTS", "0");

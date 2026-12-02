@@ -83,13 +83,12 @@ pub fn batch_and_prepare_sorted_render_phase<I, GBD>(
     GBD: GetBatchData,
 {
     let system_param_item = param.into_inner();
+    #[cfg(feature = "trace")]
+    let _cpu_sorted_batch_span = tracing::info_span!("cpu_mesh_batch_sorted").entered();
 
-    // We only process CPU-built batch data in this function.
-    // Reserve once from the phase sizes instead of allowing the instance byte
-    // vector to grow incrementally while each item is prepared.
-    let expected_instances = phases.values().map(|phase| phase.items.len()).sum();
+    // The instance buffer retains its allocation when cleared between frames,
+    // so let it grow only when a scene exceeds its previous high-water mark.
     let batched_instance_buffer = batched_instance_buffer.into_inner();
-    batched_instance_buffer.reserve_internal(expected_instances);
 
     for phase in phases.values_mut() {
         super::batch_and_prepare_sorted_render_phase::<I, GBD>(phase, |item| {
@@ -118,23 +117,11 @@ pub fn batch_and_prepare_binned_render_phase<BPI, GFBD>(
     GFBD: GetFullBatchData,
 {
     let system_param_item = param.into_inner();
-    let expected_instances = phases
-        .values()
-        .map(|phase| {
-            phase
-                .batchable_meshes
-                .values()
-                .map(|bin| bin.entities().len())
-                .sum::<usize>()
-                + phase
-                    .unbatchable_meshes
-                    .values()
-                    .map(|bin| bin.entities.len())
-                    .sum::<usize>()
-        })
-        .sum();
+    #[cfg(feature = "trace")]
+    let _cpu_binned_batch_span = tracing::info_span!("cpu_mesh_batch_binned").entered();
+    // The instance buffer retains its allocation when cleared between frames,
+    // so let it grow only when a scene exceeds its previous high-water mark.
     let gpu_array_buffer = gpu_array_buffer.into_inner();
-    gpu_array_buffer.reserve_internal(expected_instances);
 
     for phase in phases.values_mut() {
         // Each batchable bin contributes one entry to the per-phase batch-set list.
