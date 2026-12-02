@@ -300,14 +300,11 @@ impl Placement {
         }
     }
 
-    /// Size rayon's global pool to the placement's budget, when the process was
-    /// restricted (#3148). Rayon sizes its pool from `available_parallelism`, which still
-    /// counts every logical processor under CPU sets (module notes, #1416), so a 16-LP
-    /// domain of a 32-LP chip got 32 workers for the load-time data building (the forms,
-    /// the references, the scripts' compile). Call once, right after [`place`], before
-    /// the first rayon use; the outcome is logged with the placement's line.
-    /// Nothing is done without a restriction, or when the player set
-    /// `RAYON_NUM_THREADS` (their choice stands).
+    /// Size Rayon's global pool before its first use. Windows uses the CPU-placement
+    /// budget when the process was restricted (#3148); Android uses a bounded default so
+    /// background data-building leaves capacity for Bevy's main/render threads. Desktop
+    /// otherwise keeps Rayon's own sizing. Call once, right after [`place`]; the outcome
+    /// is logged with the placement's line. A player-set `RAYON_NUM_THREADS` always wins.
     pub fn size_rayon(&mut self) {
         let player_set = std::env::var_os("RAYON_NUM_THREADS").is_some();
         let android_default = default_android_rayon_threads();
