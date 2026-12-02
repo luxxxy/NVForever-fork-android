@@ -135,7 +135,9 @@ jobs:
         shell: bash
         run: |
           readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          "$readelf" -S native-libs/arm64-v8a/libnvf_android.so | grep -q '\.debug_line'
+          sections="$RUNNER_TEMP/nvf-native-sections.txt"
+          "$readelf" -S native-libs/arm64-v8a/libnvf_android.so > "$sections"
+          grep -q '\\.debug_line' "$sections"
       - name: Build the unsigned release package and verify Android privacy policy
         shell: bash
         run: |
