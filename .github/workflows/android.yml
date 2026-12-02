@@ -12,6 +12,7 @@ on:
       - 'engine/nvforever/**'
       - 'crates/fnv-sim/**'
       - 'crates/fnv-nav/**'
+      - 'crates/fnv-world/**'
       - 'tools/android/**'
       - 'docs/design/android-performance-capture.md'
       - '.github/workflows/android.yml'
@@ -119,7 +120,7 @@ jobs:
         run: cargo test -p nvf-launcher --no-default-features --features mobile --lib --locked --jobs 2 mobile::tests
       - name: Placed-reference and navigation regression tests
         shell: bash
-        run: cargo test -p fnv-sim -p fnv-nav --lib --locked --jobs 2
+        run: cargo test -p fnv-sim -p fnv-nav -p fnv-world --lib --locked --jobs 2
       - name: Skinning WESL, SPIR-V and matrix layout controls
         shell: bash
         run: cargo test --manifest-path tools/android/skinning-check/Cargo.toml --target-dir target-android-cpu --locked --jobs 6
