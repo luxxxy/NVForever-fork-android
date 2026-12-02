@@ -367,16 +367,9 @@ impl SortedPhaseItem for Transparent2d {
 
     #[inline]
     fn sort(items: &mut IndexMap<(Entity, MainEntity), Transparent2d, EntityHash>) {
-        // Transparent 2D keys are assigned during phase queueing and often arrive
-        // already ordered. Avoid the stable O(n log n) sort in that common case.
-        // Keep the stable sort as the fallback so equal-key draw order is unchanged.
-        let already_sorted = items
-            .values()
-            .zip(items.values().skip(1))
-            .all(|(previous, next)| previous.sort_key() <= next.sort_key());
-        if !already_sorted {
-            items.sort_by_key(|_, item| item.sort_key());
-        }
+        // The shared render-phase scheduler checks ordering before calling this
+        // method, so keep this fallback focused on the required stable sort.
+        items.sort_by_key(|_, item| item.sort_key());
     }
 
     fn recalculate_sort_keys(
