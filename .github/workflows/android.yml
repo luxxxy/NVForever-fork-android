@@ -1,4 +1,5 @@
 name: android-test-apk
+# Rebuild trigger: Medium texture quality default
 
 on:
   workflow_dispatch:
