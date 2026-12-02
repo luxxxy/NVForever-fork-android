@@ -2152,6 +2152,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     #[cfg(target_os = "android")]
     {
         app.add_plugins(bevy::render::pipelined_rendering::PipelinedRenderingPlugin);
+        info!(
+            "Android CPU scheduling pools: available_parallelism={}, io={}, async_compute={}, compute={}",
+            std::thread::available_parallelism().map_or(0, |n| n.get()),
+            bevy::tasks::IoTaskPool::get().thread_num(),
+            bevy::tasks::AsyncComputeTaskPool::get().thread_num(),
+            bevy::tasks::ComputeTaskPool::get().thread_num(),
+        );
         info!("Android CPU render scheduling: pipelined render thread enabled");
     }
     app.add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, keep_awake::KeepAwakePlugin, hdr::HdrPlugin))
