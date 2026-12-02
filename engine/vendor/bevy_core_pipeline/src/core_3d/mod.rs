@@ -439,17 +439,9 @@ impl SortedPhaseItem for Transparent3d {
 
     #[inline]
     fn sort(items: &mut IndexMap<(Entity, MainEntity), Transparent3d, EntityHash>) {
-        // Transparent distances are recalculated every frame, but in mostly static
-        // scenes their relative order often remains unchanged. A linear check avoids
-        // the allocation/work of a stable O(n log n) sort when the phase is already
-        // ordered, while retaining the stable sort whenever reordering is required.
-        let already_sorted = items
-            .values()
-            .zip(items.values().skip(1))
-            .all(|(previous, next)| previous.sort_key() <= next.sort_key());
-        if !already_sorted {
-            items.sort_by_key(|_, item| item.sort_key());
-        }
+        // The shared render-phase scheduler checks ordering before calling this
+        // method, so keep this fallback focused on the required stable sort.
+        items.sort_by_key(|_, item| item.sort_key());
     }
 
     fn recalculate_sort_keys(
