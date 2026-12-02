@@ -2319,7 +2319,10 @@ pub fn sort_phase_system<I>(
             // distance calculation and sorting have different CPU cost profiles.
             #[cfg(feature = "trace")]
             {
-                let _span = bevy_log::info_span!("render_phase_recalculate_sort_keys").entered();
+                let _span = bevy_log::info_span!(
+                    "render_phase_recalculate_sort_keys",
+                    item_count = phase.items.len(),
+                ).entered();
                 phase.recalculate_sort_keys(view);
             }
             #[cfg(not(feature = "trace"))]
@@ -2327,7 +2330,10 @@ pub fn sort_phase_system<I>(
 
             #[cfg(feature = "trace")]
             {
-                let _span = bevy_log::info_span!("render_phase_sort").entered();
+                let _span = bevy_log::info_span!(
+                    "render_phase_sort",
+                    item_count = phase.items.len(),
+                ).entered();
                 phase.sort();
             }
             #[cfg(not(feature = "trace"))]
