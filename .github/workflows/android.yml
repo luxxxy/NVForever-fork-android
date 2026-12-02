@@ -23,6 +23,7 @@ on:
       - 'engine/nvforever/**'
       - 'crates/fnv-sim/**'
       - 'crates/fnv-nav/**'
+      - 'crates/fnv-world/**'
       - 'tools/android/**'
       - '.github/workflows/android.yml'
 
