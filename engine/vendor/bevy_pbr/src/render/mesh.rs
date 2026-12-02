@@ -804,7 +804,7 @@ bitflags::bitflags! {
 
 impl MeshFlags {
     fn from_components(
-        transform: &GlobalTransform,
+        world_from_local: &Affine3,
         lod_index: Option<NonMaxU16>,
         visibility_range: Option<&VisibilityRange>,
         no_frustum_culling: bool,
@@ -825,7 +825,7 @@ impl MeshFlags {
         if transmitted_receiver {
             mesh_flags |= MeshFlags::TRANSMITTED_SHADOW_RECEIVER;
         }
-        if transform.affine().matrix3.determinant().is_sign_positive() {
+        if world_from_local.matrix3.determinant().is_sign_positive() {
             mesh_flags |= MeshFlags::SIGN_DETERMINANT_MODEL_3X3;
         }
 
@@ -1872,6 +1872,10 @@ pub fn extract_meshes_for_cpu_building(
         )>,
     >,
 ) {
+    // Split the CPU fallback's full visibility scan from its render-world merge so
+    // profile builds can show whether entity traversal or map insertion is the bottleneck.
+    #[cfg(feature = "trace")]
+    let _query_span = info_span!("mesh_cpu_extract_query").entered();
     meshes_query.par_iter().for_each_init(
         || render_mesh_instance_queues.borrow_local_mut(),
         |queue,
@@ -1899,8 +1903,9 @@ pub fn extract_meshes_for_cpu_building(
                 lod_index = render_visibility_ranges.lod_index_for_entity(entity.into());
             }
 
+            let world_from_local: Affine3 = transform.affine().into();
             let mesh_flags = MeshFlags::from_components(
-                transform,
+                &world_from_local,
                 lod_index,
                 visibility_range,
                 no_frustum_culling,
@@ -1923,10 +1928,9 @@ pub fn extract_meshes_for_cpu_building(
                 no_automatic_batching,
             );
 
-            let world_from_local = transform.affine();
             let previous_world_from_local = previous_transform
                 .map(|previous_transform| previous_transform.0)
-                .unwrap_or(world_from_local);
+                .unwrap_or_else(|| world_from_local.into());
 
             queue.push((
                 entity,
@@ -1943,6 +1947,11 @@ pub fn extract_meshes_for_cpu_building(
         },
     );
 
+    #[cfg(feature = "trace")]
+    drop(_query_span);
+    #[cfg(feature = "trace")]
+    let _merge_span = info_span!("mesh_cpu_extract_merge").entered();
+
     // Collect the render mesh instances.
     let RenderMeshInstances::CpuBuilding(ref mut render_mesh_instances) = *render_mesh_instances
     else {
@@ -1952,7 +1961,18 @@ pub fn extract_meshes_for_cpu_building(
         );
     };
 
+    // Count the extracted instances before merging so the hash map can reserve
+    // its full required capacity once. Without this, a scene that grows beyond
+    // the previous high-water mark can trigger repeated rehashes in this
+    // single-threaded merge loop.
+    let extracted_instance_count = render_mesh_instance_queues
+        .iter_mut()
+        .map(|queue| queue.len())
+        .sum();
+
     render_mesh_instances.clear();
+    render_mesh_instances.reserve(extracted_instance_count);
+
     for queue in render_mesh_instance_queues.iter_mut() {
         for (entity, render_mesh_instance) in queue.drain(..) {
             render_mesh_instances.insert(entity.into(), render_mesh_instance);
@@ -2216,8 +2236,9 @@ fn extract_mesh_for_gpu_building(
     }
 
     // Calculate the mesh flags.
+    let world_from_local: Affine3 = transform.affine().into();
     let mesh_flags = MeshFlags::from_components(
-        transform,
+        &world_from_local,
         lod_index,
         visibility_range,
         no_frustum_culling,
@@ -2260,7 +2281,7 @@ fn extract_mesh_for_gpu_building(
     // `collect_meshes_for_gpu_building`.
     let gpu_mesh_instance_builder = RenderMeshInstanceGpuBuilder {
         shared,
-        world_from_local: (transform.affine()).into(),
+        world_from_local: world_from_local.into(),
         lightmap_uv_rect,
         mesh_flags,
         previous_input_index,

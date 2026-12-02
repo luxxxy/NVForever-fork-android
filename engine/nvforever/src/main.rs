@@ -1179,6 +1179,16 @@ fn task_pools(placed: Option<usize>) -> TaskPoolPlugin {
     if let Some(n) = placed {
         task_pool_options.max_total_threads = n;
     }
+    // Android gameplay benefits from keeping more workers available to Bevy's
+    // synchronous compute/render preparation. File reads use nvf_assets' own pool,
+    // so reduce only Bevy's general IO share; leave async-compute at its default.
+    #[cfg(target_os = "android")]
+    {
+        task_pool_options.io.min_threads = 1;
+        task_pool_options.io.max_threads = 2;
+        task_pool_options.io.percent = 0.125;
+        info!("Android task-pool policy: IO 12.5% (1-2 threads), async-compute default, compute uses the remaining workers");
+    }
     if let Some(n) = std::env::var("NVF_PLAY_TEST_ASYNC_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
         task_pool_options.async_compute.min_threads = n;
         task_pool_options.async_compute.max_threads = n;
@@ -2135,8 +2145,23 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Android handles controllers natively via ControllerDevices.java; gilrs does not support Android.
     #[cfg(target_os = "android")]
     let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
-    app.add_plugins(default_plugins)
-    .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, keep_awake::KeepAwakePlugin, hdr::HdrPlugin))
+    app.add_plugins(default_plugins);
+    // Keep simulation and render scheduling from serializing on Android. Bevy's
+    // pipelined renderer runs render-world work on its own thread while the next
+    // main-world frame is simulated; this is the mobile CPU-overlap path.
+    #[cfg(target_os = "android")]
+    {
+        app.add_plugins(bevy::render::pipelined_rendering::PipelinedRenderingPlugin);
+        info!(
+            "Android CPU scheduling pools: available_parallelism={}, io={}, async_compute={}, compute={}",
+            std::thread::available_parallelism().map_or(0, |n| n.get()),
+            bevy::tasks::IoTaskPool::get().thread_num(),
+            bevy::tasks::AsyncComputeTaskPool::get().thread_num(),
+            bevy::tasks::ComputeTaskPool::get().thread_num(),
+        );
+        info!("Android CPU render scheduling: pipelined render thread enabled");
+    }
+    app.add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, keep_awake::KeepAwakePlugin, hdr::HdrPlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
     .add_plugins(night_sky::NightSkyPlugin)

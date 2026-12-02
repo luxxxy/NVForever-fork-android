@@ -210,6 +210,9 @@ enum ExtractedClusterableObjectElement {
 #[derive(Component)]
 pub struct ExtractedClusterableObjects {
     data: Vec<ExtractedClusterableObjectElement>,
+    // Cached stream sizes avoid rescanning the command vector during preparation.
+    cluster_count: usize,
+    index_count: usize,
 }
 
 #[derive(ShaderType)]
@@ -373,6 +376,7 @@ type ClusterExtractionMapperQueryFilter = Or<(
     With<IrradianceVolume>,
     With<ClusteredDecal>,
 )>;
+type ClusterExtractionMapperCacheValue = (Option<Entity>, bool, bool, bool, bool, bool, bool);
 
 /// A run condition that tests whether GPU clustering is enabled.
 ///
@@ -393,6 +397,7 @@ pub fn gpu_clustering_is_enabled(global_cluster_settings: Res<GlobalClusterSetti
 /// Extracts the clusters that the CPU produced into the render world.
 pub fn extract_clusters_for_cpu_clustering(
     mut commands: Commands,
+    mut extracted_objects: Query<&mut ExtractedClusterableObjects>,
     views: Extract<Query<(RenderEntity, &Clusters, &Camera)>>,
     mapper: Extract<
         Query<
@@ -401,7 +406,13 @@ pub fn extract_clusters_for_cpu_clustering(
         >,
     >,
     global_cluster_settings: Extract<Res<GlobalClusterSettings>>,
+    mut mapper_cache: Local<EntityHashMap<Option<ClusterExtractionMapperCacheValue>>>,
 ) {
+    mapper_cache.clear();
+    // Keep CPU cluster extraction separately visible in trace captures so its
+    // entity mapping and per-view stream construction can be measured.
+    #[cfg(feature = "trace")]
+    let _cpu_cluster_extract_span = tracing::info_span!("cluster_cpu_extract").entered();
     for (entity, clusters, camera) in &views {
         let mut entity_commands = commands
             .get_entity(entity)
@@ -419,23 +430,66 @@ pub fn extract_clusters_for_cpu_clustering(
             }
         };
 
-        let mut data = vec![];
+        let cluster_count = clusterable_objects.len();
+
+        // Cluster counts give an upper bound for the extracted stream: one header per
+        // cluster plus each listed clusterable object. Reserve once so dense scenes don't
+        // repeatedly grow this per-view command vector while walking the clusters.
+        let expected_elements = clusterable_objects.iter().fold(0usize, |total, cluster_objects| {
+            let counts = cluster_objects.counts;
+            let objects = (counts.point_lights as usize)
+                .saturating_add(counts.spot_lights as usize)
+                .saturating_add(counts.rect_lights as usize)
+                .saturating_add(counts.reflection_probes as usize)
+                .saturating_add(counts.irradiance_volumes as usize)
+                .saturating_add(counts.decals as usize);
+            total.saturating_add(1).saturating_add(objects)
+        });
+        // Reuse the render-world component's stream allocation across frames. The
+        // previous implementation replaced the component every frame, discarding
+        // its Vec capacity even when the cluster count was stable.
+        let mut existing = extracted_objects.get_mut(entity).ok();
+        let mut new_data = Vec::new();
+        let data = if let Some(existing) = existing.as_mut() {
+            existing.data.clear();
+            existing.data.reserve(expected_elements);
+            &mut existing.data
+        } else {
+            new_data.reserve(expected_elements);
+            &mut new_data
+        };
         for cluster_objects in clusterable_objects {
             data.push(ExtractedClusterableObjectElement::ClusterHeader(
                 cluster_objects.counts,
             ));
             for clusterable_entity in cluster_objects.iter() {
-                let Ok((
+                // Cluster objects commonly occur in many spatial clusters. Resolve their
+                // ECS mapper query once per frame, then reuse the compact flags and render
+                // entity for every subsequent cluster occurrence.
+                let cached = mapper_cache.entry(*clusterable_entity).or_insert_with(|| {
+                    mapper.get(*clusterable_entity).ok().map(
+                        |(maybe_render_entity, (point, spot, rect, probe, volume, decal))| {
+                            (
+                                maybe_render_entity.map(|render_entity| **render_entity),
+                                point,
+                                spot,
+                                rect,
+                                probe,
+                                volume,
+                                decal,
+                            )
+                        },
+                    )
+                });
+                let Some((
                     maybe_render_entity,
-                    (
-                        is_point_light,
-                        is_spot_light,
-                        is_rect_light,
-                        is_reflection_probe,
-                        is_irradiance_volume,
-                        is_clustered_decal,
-                    ),
-                )) = mapper.get(*clusterable_entity)
+                    is_point_light,
+                    is_spot_light,
+                    is_rect_light,
+                    is_reflection_probe,
+                    is_irradiance_volume,
+                    is_clustered_decal,
+                )) = cached.as_ref()
                 else {
                     error!(
                         "Couldn't find clustered object {:?} in the main world",
@@ -445,18 +499,18 @@ pub fn extract_clusters_for_cpu_clustering(
                 };
 
                 if let Some(render_entity) = maybe_render_entity {
-                    if is_clustered_decal {
-                        data.push(ExtractedClusterableObjectElement::Decal(**render_entity));
-                    } else if is_point_light || is_spot_light || is_rect_light {
-                        data.push(ExtractedClusterableObjectElement::Light(**render_entity));
+                    if *is_clustered_decal {
+                        data.push(ExtractedClusterableObjectElement::Decal(*render_entity));
+                    } else if *is_point_light || *is_spot_light || *is_rect_light {
+                        data.push(ExtractedClusterableObjectElement::Light(*render_entity));
                     }
                 }
-                if is_reflection_probe {
+                if *is_reflection_probe {
                     data.push(ExtractedClusterableObjectElement::ReflectionProbe(
                         MainEntity::from(*clusterable_entity),
                     ));
                 }
-                if is_irradiance_volume {
+                if *is_irradiance_volume {
                     data.push(ExtractedClusterableObjectElement::IrradianceVolume(
                         MainEntity::from(*clusterable_entity),
                     ));
@@ -464,10 +518,20 @@ pub fn extract_clusters_for_cpu_clustering(
             }
         }
 
-        entity_commands.insert((
-            ExtractedClusterableObjects { data },
-            ExtractedClusterConfig::from(clusters),
-        ));
+        // Record exact populated counts once here. Preparation can reserve its
+        // destination buffers directly without a second full scan of this stream.
+        let index_count = data.len() - cluster_count;
+        if let Some(existing) = existing.as_mut() {
+            existing.cluster_count = cluster_count;
+            existing.index_count = index_count;
+        } else {
+            entity_commands.insert(ExtractedClusterableObjects {
+                data: new_data,
+                cluster_count,
+                index_count,
+            });
+        }
+        entity_commands.insert(ExtractedClusterConfig::from(clusters));
     }
 
     commands.insert_resource(global_cluster_settings.clone());
@@ -481,22 +545,54 @@ pub fn prepare_clusters_for_cpu_clustering(
     render_queue: Res<RenderQueue>,
     mesh_pipeline: Res<MeshPipeline>,
     global_clusterable_object_meta: Res<GlobalClusterableObjectMeta>,
-    views: Query<(
+    mut clusterable_index_cache: Local<EntityHashMap<Option<usize>>>,
+    mut views: Query<(
         Entity,
         &ExtractedClusterableObjects,
         Option<&RenderViewLightProbes<EnvironmentMapLight>>,
         Option<&RenderViewLightProbes<IrradianceVolume>>,
+        Option<&mut ViewClusterBindings>,
     )>,
 ) {
+    clusterable_index_cache.clear();
     let render_device = render_device.into_inner();
     let supports_storage_buffers = matches!(
         mesh_pipeline.clustered_forward_buffer_binding_type,
         BufferBindingType::Storage { .. }
     );
-    for (entity, extracted_clusters, maybe_environment_maps, maybe_irradiance_volumes) in &views {
-        let mut view_clusters_bindings =
-            ViewClusterBindings::new(mesh_pipeline.clustered_forward_buffer_binding_type);
+    for (
+        entity,
+        extracted_clusters,
+        maybe_environment_maps,
+        maybe_irradiance_volumes,
+        maybe_view_clusters_bindings,
+    ) in &mut views
+    {
+        // Separate CPU cluster buffer construction from extraction in profiling.
+        #[cfg(feature = "trace")]
+        let _cpu_cluster_prepare_span = tracing::info_span!("cluster_cpu_prepare").entered();
+        // Keep the per-view bindings and their CPU-side buffer capacity alive
+        // across frames. Recreating these every frame discarded the vectors
+        // backing storage-buffer data and forced avoidable allocations.
+        let mut new_view_clusters_bindings = None;
+        let view_clusters_bindings: &mut ViewClusterBindings =
+            if let Some(bindings) = maybe_view_clusters_bindings {
+                bindings.into_inner()
+            } else {
+                new_view_clusters_bindings = Some(ViewClusterBindings::new(
+                    mesh_pipeline.clustered_forward_buffer_binding_type,
+                ));
+                new_view_clusters_bindings.as_mut().unwrap()
+            };
         view_clusters_bindings.clear();
+
+        // The extracted stream has one header per cluster and one entry per
+        // clustered object. Reserve both storage vectors before the hot push
+        // loop so a dense view does not repeatedly grow either allocation.
+        view_clusters_bindings.reserve_cpu_data(
+            extracted_clusters.index_count,
+            extracted_clusters.cluster_count,
+        );
 
         for record in &extracted_clusters.data {
             match record {
@@ -507,9 +603,15 @@ pub fn prepare_clusters_for_cpu_clustering(
 
                 ExtractedClusterableObjectElement::Light(entity)
                 | ExtractedClusterableObjectElement::Decal(entity) => {
-                    if let Some(clusterable_object_index) =
-                        global_clusterable_object_meta.entity_to_index.get(entity)
-                    {
+                    let clusterable_object_index = *clusterable_index_cache
+                        .entry(*entity)
+                        .or_insert_with(|| {
+                            global_clusterable_object_meta
+                                .entity_to_index
+                                .get(entity)
+                                .copied()
+                        });
+                    if let Some(clusterable_object_index) = clusterable_object_index {
                         if view_clusters_bindings.n_indices() >= ViewClusterBindings::MAX_INDICES
                             && !supports_storage_buffers
                         {
@@ -519,7 +621,7 @@ pub fn prepare_clusters_for_cpu_clustering(
                             );
                             break;
                         }
-                        view_clusters_bindings.push_index(*clusterable_object_index);
+                        view_clusters_bindings.push_index(clusterable_object_index);
                     } else {
                         // This should never happen. The appropriate systems
                         // should have populated
@@ -577,7 +679,11 @@ pub fn prepare_clusters_for_cpu_clustering(
 
         view_clusters_bindings.write_buffers(render_device, &render_queue);
 
-        commands.entity(entity).insert(view_clusters_bindings);
+        // Only add the component on the first frame for this view. Existing
+        // components are updated in place on subsequent frames.
+        if let Some(bindings) = new_view_clusters_bindings {
+            commands.entity(entity).insert(bindings);
+        }
     }
 }
 
@@ -595,16 +701,39 @@ impl ViewClusterBindings {
     }
 
     pub fn clear(&mut self) {
+        // Uniform buffers use fixed-size arrays, but only the entries written
+        // in the previous frame can contain stale data. Clear those entries
+        // rather than zeroing both maximum-sized arrays on every frame.
+        let previous_index_count = self.n_indices;
+        let previous_offset_count = self.n_offsets;
         self.n_indices = 0;
         self.n_offsets = 0;
+
         match &mut self.buffers {
             ViewClusterBuffers::Uniform {
                 clusterable_object_index_lists,
                 cluster_offsets_and_counts,
             } => {
-                *clusterable_object_index_lists.get_mut().data =
-                    [UVec4::ZERO; Self::MAX_UNIFORM_ITEMS];
-                *cluster_offsets_and_counts.get_mut().data = [UVec4::ZERO; Self::MAX_UNIFORM_ITEMS];
+                let used_index_vectors = (previous_index_count + 15) / 16;
+                let used_offset_vectors = (previous_offset_count + 3) / 4;
+
+                for value in clusterable_object_index_lists
+                    .get_mut()
+                    .data
+                    .iter_mut()
+                    .take(used_index_vectors)
+                {
+                    *value = UVec4::ZERO;
+                }
+
+                for value in cluster_offsets_and_counts
+                    .get_mut()
+                    .data
+                    .iter_mut()
+                    .take(used_offset_vectors)
+                {
+                    *value = UVec4::ZERO;
+                }
             }
             ViewClusterBuffers::Storage {
                 clusterable_object_index_lists,
@@ -614,6 +743,19 @@ impl ViewClusterBindings {
                 clusterable_object_index_lists.get_mut().data.clear();
                 cluster_offsets_and_counts.get_mut().data.clear();
             }
+        }
+    }
+
+    /// Preallocates CPU-built cluster storage without changing logical lengths.
+    /// Uniform-backed views use fixed-size arrays and need no reservation.
+    fn reserve_cpu_data(&mut self, indices: usize, clusters: usize) {
+        if let ViewClusterBuffers::Storage {
+            clusterable_object_index_lists,
+            cluster_offsets_and_counts,
+        } = &mut self.buffers
+        {
+            clusterable_object_index_lists.get_mut().data.reserve(indices);
+            cluster_offsets_and_counts.get_mut().data.reserve(clusters);
         }
     }
 

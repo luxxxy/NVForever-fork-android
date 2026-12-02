@@ -165,6 +165,16 @@ pub struct ObjectSound {
     pub key: String,
 }
 
+/// Reusable lookup sets built only when animation requests or resets need them.
+#[derive(Default)]
+pub struct ObjectAnimScratch {
+    requests: Vec<AnimRequest>,
+    resets: Vec<FormId>,
+    by_ref: HashMap<u32, Entity>,
+    drawn_actors: std::collections::HashSet<u32>,
+    started: std::collections::HashSet<Entity>,
+}
+
 #[derive(Resource, Default)]
 pub struct ObjectAnims {
     /// Requests for objects not drawn, shown when they are, with the time they were made
@@ -262,25 +272,42 @@ pub fn drive(
     mut for_actors: ResMut<ActorGroups>,
     time: Res<Time>,
     mut seen: Local<std::collections::HashSet<Entity>>,
+    mut scratch: Local<ObjectAnimScratch>,
 ) {
     let st = &mut *st;
     let now = time.elapsed_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let game = &mut rt.game;
     game.anims.driven = true;
-    let requests = std::mem::take(&mut game.anims.requests);
+    // Swap into a reusable buffer: taking the queue discarded its allocation every
+    // frame, even though requests are usually processed immediately.
+    std::mem::swap(&mut scratch.requests, &mut game.anims.requests);
     // The rigs by reference and the drawn actors are needed only for a script's requests
     // and resets, so most frames build neither (#1994: they were built every frame over
     // every rig).
-    let busy = !requests.is_empty() || !game.anims.resets.is_empty();
-    let by_ref: HashMap<u32, Entity> = if busy { rigs.iter().map(|(e, r, ..)| (r.form_id, e)).collect() } else { HashMap::new() };
-    let drawn_actors: std::collections::HashSet<u32> = if requests.is_empty() { Default::default() } else { actors.iter().map(|a| a.reference).collect() };
+    std::mem::swap(&mut scratch.resets, &mut game.anims.resets);
+    let busy = !scratch.requests.is_empty() || !scratch.resets.is_empty();
+    scratch.by_ref.clear();
+    if busy {
+        scratch.by_ref.extend(rigs.iter().map(|(e, r, ..)| (r.form_id, e)));
+    }
+    scratch.drawn_actors.clear();
+    if !scratch.requests.is_empty() {
+        scratch.drawn_actors.extend(actors.iter().map(|a| a.reference));
+    }
+    // Keep the scratch struct out of the processing loops: draining a field while
+    // reading another field through the same Local borrow prevents field splitting.
+    // These moves retain each Vec/HashMap allocation and are restored below.
+    let mut requests = std::mem::take(&mut scratch.requests);
+    let mut resets = std::mem::take(&mut scratch.resets);
+    let by_ref = std::mem::take(&mut scratch.by_ref);
+    let drawn_actors = std::mem::take(&mut scratch.drawn_actors);
     let is_actor = |r: FormId| {
         drawn_actors.contains(&r.0)
             || sim.as_deref().and_then(|s| s.refs.refs.get(&r).and_then(|p| s.forms.sig(p.base))).is_some_and(|b| &b == b"NPC_" || &b == b"CREA")
     };
     // Rigs started this frame: their new clip is on them from the next frame.
-    let mut started: std::collections::HashSet<Entity> = std::collections::HashSet::new();
+    scratch.started.clear();
 
     // Objects drawn since they were last looked at here that a script asked for while
     // they were not, or asked of before (drawn again after a load or streaming). Not
@@ -303,7 +330,7 @@ pub fn drive(
             let once = rig.clip(i).is_some_and(|c| c.cycle_type == CLAMP);
             let from = if once { StartAt::End } else { StartAt::Start };
             start(&mut commands, root, &mut rig, group, i, from, mats.map(|m| m.into_inner()), game);
-            started.insert(root);
+            scratch.started.insert(root);
             st.stats.restored += 1;
             if !once {
                 game.anims.set_playing(FormId(rig.form_id), Some(group));
@@ -320,7 +347,7 @@ pub fn drive(
             (true, true) => StartAt::After(now - asked),
         };
         start(&mut commands, root, &mut rig, r.group, i, from, mats.map(|m| m.into_inner()), game);
-        started.insert(root);
+        scratch.started.insert(root);
         st.stats.shown_when_drawn += 1;
         if from == StartAt::End {
             game.anims.set_playing(r.on, None);
@@ -335,7 +362,7 @@ pub fn drive(
 
     // Reset3DState: the group stops where it is and nothing waits to be shown (a request
     // made after the reset, in the same frame, still plays below).
-    for on in std::mem::take(&mut game.anims.resets) {
+    for on in resets.drain(..) {
         st.waiting.remove(&on.0);
         st.logged.remove(&on.0);
         st.stats.resets += 1;
@@ -349,7 +376,7 @@ pub fn drive(
         info!("playgroup: {} reset (Reset3DState)", game.data.name(on));
     }
 
-    for r in requests {
+    for r in requests.drain(..) {
         if is_actor(r.on) && !by_ref.contains_key(&r.on.0) {
             st.stats.to_actors += 1;
             for_actors.queue.push(r);
@@ -402,18 +429,23 @@ pub fn drive(
             continue;
         }
         start(&mut commands, root, &mut rig, r.group, i, StartAt::Start, mats.map(|m| m.into_inner()), game);
-        started.insert(root);
+        scratch.started.insert(root);
         st.stats.started += 1;
         if fresh {
             info!("playgroup: {who} plays {desc}, flag {}", r.start.flag());
         }
     }
 
+    scratch.requests = requests;
+    scratch.resets = resets;
+    scratch.by_ref = by_ref;
+    scratch.drawn_actors = drawn_actors;
+
     let has_freq_overrides = game.has_anim_frequencies();
 
     // Ends, queued groups, live frequency overrides, and sound keys.
     for (root, mut rig, playing, mats, at) in &mut rigs {
-        if started.contains(&root) {
+        if scratch.started.contains(&root) {
             continue;
         }
         let Some(p_ref) = playing.as_deref() else { continue };

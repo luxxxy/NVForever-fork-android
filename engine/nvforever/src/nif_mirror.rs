@@ -72,6 +72,27 @@ struct Memory {
     props: HashMap<String, HashMap<String, Props>>,
     /// Each model's node tree as its file holds it, for items drawn as flat shapes.
     files: HashMap<String, Vec<FileNode>>,
+    // Per-frame mirror scratch: retain collection capacity between ECS updates.
+    watched: Vec<FormId>,
+    seen_watched: HashSet<u32>,
+    wanted: Vec<(FormId, String)>,
+    wanted_names: Vec<String>,
+    wanted_refs: HashSet<u32>,
+
+    edits_rest: Vec<(ModelView, SceneEdit, Option<Entity>)>,
+    made_now: HashMap<Entity, Handle<NifMaterial>>,
+    // Reused for each reference mirrored during an ECS update.
+    walked_scratch: Vec<(Entity, Option<usize>)>,
+    walk_stack_scratch: Vec<(Entity, Option<usize>)>,
+    subtree_ends_scratch: Vec<usize>,
+    subtree_ancestors_scratch: Vec<usize>,
+    node_bounds_scratch: Vec<NodeBoundData>,
+    // Particle summaries are rebuilt each view but keep their allocations between frames.
+    systems_scratch: Vec<EmitterSummary>,
+    attached_emitters_scratch: HashMap<Entity, Vec<EmitterSummary>>,
+    attached_emitters_seen: HashSet<Entity>,
+    // Reuse duplicate-node-name lookup buckets across views and frames.
+    seen_names_scratch: HashMap<String, u32>,
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -95,8 +116,9 @@ fn file_scene(
     table: &HashMap<String, [f32; 9]>,
     held: &HashMap<(u32, ModelView, String), Held>,
     materials: &HashMap<(u32, ModelView, String), [f32; 9]>,
+    seen: &mut HashMap<String, u32>,
 ) -> Vec<SceneNode> {
-    let mut seen: HashMap<String, u32> = HashMap::new();
+    seen.clear();
     file.iter()
         .map(|f| {
             let n = seen.entry(f.name.to_ascii_lowercase()).or_insert(0);
@@ -182,38 +204,88 @@ fn property_table(data: &GameData, model: &str) -> HashMap<String, Props> {
 
 /// The world-space bounding sphere of `node` and what lies under it: of its shapes'
 /// boxes, or the node's own place (radius 0) without any.
-fn node_bound(at: usize, tree: &[(Entity, Option<usize>)], globals: &Query<&GlobalTransform>, boxes: &Query<&Aabb>) -> Option<[f32; 4]> {
-    let mut spheres: Vec<(Vec3, f32)> = Vec::new();
-    for (k, (e, _)) in tree.iter().enumerate() {
-        // k under `at` (or `at` itself).
-        let mut up = Some(k);
-        let mut under = false;
-        while let Some(i) = up {
-            if i == at {
-                under = true;
-                break;
+/// End-exclusive subtree ranges for a depth-first, parent-indexed node walk.
+/// Every node's descendants are contiguous, so bounds can visit only its own subtree.
+fn fill_subtree_ends(tree: &[(Entity, Option<usize>)], ends: &mut Vec<usize>, ancestors: &mut Vec<usize>) {
+    ends.clear();
+    ends.resize(tree.len(), tree.len());
+    ancestors.clear();
+    for (index, (_, parent)) in tree.iter().enumerate() {
+        while ancestors.last().copied() != *parent {
+            let Some(closed) = ancestors.pop() else { break };
+            ends[closed] = index;
+        }
+        ancestors.push(index);
+    }
+    for closed in ancestors.drain(..) {
+        ends[closed] = tree.len();
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct NodeBoundData {
+    sphere: Option<(Vec3, f32)>,
+    origin: Option<Vec3>,
+}
+
+/// Cache each node's transformed box sphere once per view. The old per-node subtree
+/// calculation queried and decomposed every descendant transform twice, making those
+/// expensive ECS lookups quadratic in the number of nodes.
+fn fill_node_bounds(
+    tree: &[(Entity, Option<usize>)],
+    globals: &Query<&GlobalTransform>,
+    boxes: &Query<&Aabb>,
+    out: &mut Vec<NodeBoundData>,
+) {
+    out.clear();
+    out.reserve(tree.len());
+    for (entity, _) in tree {
+        let global = globals.get(*entity).ok();
+        let origin = global.map(GlobalTransform::translation);
+        let sphere = match (boxes.get(*entity), global) {
+            (Ok(bounds), Some(transform)) => {
+                let centre = transform.transform_point(Vec3::from(bounds.center));
+                let scale = transform.compute_transform().scale.abs().max_element();
+                let radius = Vec3::from(bounds.half_extents).length() * scale;
+                Some((centre, radius))
             }
-            up = tree[i].1;
-        }
-        if !under {
-            continue;
-        }
-        if let (Ok(b), Ok(g)) = (boxes.get(*e), globals.get(*e)) {
-            let c = g.transform_point(Vec3::from(b.center));
-            let s = g.compute_transform().scale.abs().max_element();
-            spheres.push((c, Vec3::from(b.half_extents).length() * s));
+            _ => None,
+        };
+        out.push(NodeBoundData { sphere, origin });
+    }
+}
+
+/// The world-space bounding sphere of a node and its depth-first subtree. Subtree
+/// iteration remains unchanged, but transform queries and affine decomposition are
+/// now performed once per node rather than twice per ancestor/descendant pair.
+fn node_bound(at: usize, end: usize, data: &[NodeBoundData]) -> Option<[f32; 4]> {
+    let own = data.get(at)?.origin?;
+    let mut bounds: Option<(Vec3, Vec3)> = None;
+    for item in &data[at..end] {
+        if let Some((centre, radius)) = item.sphere {
+            let extent = Vec3::splat(radius);
+            let lo = centre - extent;
+            let hi = centre + extent;
+            bounds = Some(match bounds {
+                Some((min, max)) => (min.min(lo), max.max(hi)),
+                None => (lo, hi),
+            });
         }
     }
-    let own = globals.get(tree.get(at)?.0).ok()?.translation();
-    let (centre, radius) = if spheres.is_empty() {
-        (own, 0.0)
-    } else {
-        let (lo, hi) = spheres.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), (c, r)| (lo.min(*c - *r), hi.max(*c + *r)));
+    let (centre, radius) = if let Some((lo, hi)) = bounds {
         let mid = (lo + hi) / 2.0;
-        (mid, spheres.iter().map(|(c, r)| c.distance(mid) + r).fold(0.0, f32::max))
+        let mut radius = 0.0f32;
+        for item in &data[at..end] {
+            if let Some((sphere_centre, sphere_radius)) = item.sphere {
+                radius = radius.max(sphere_centre.distance(mid) + sphere_radius);
+            }
+        }
+        (mid, radius)
+    } else {
+        (own, 0.0)
     };
-    let g = nvf_play::space::to_game(centre);
-    Some([g[0], g[1], g[2], radius])
+    let game = nvf_play::space::to_game(centre);
+    Some([game[0], game[1], game[2], radius])
 }
 
 /// What the mirror reads beside the nodes: their places in the world and boxes (bounds),
@@ -296,6 +368,22 @@ type DrawnMaterials<'w, 's> = Query<
 
 /// Snapshot of a live particle system's name, emitter object name, and script values.
 type EmitterSummary = (String, Option<String>, [f32; 21]);
+
+/// Refresh a cached emitter summary without discarding its owned string buffers.
+fn update_emitter_summary(summaries: &mut Vec<EmitterSummary>, index: &mut usize, node_name: &str, object_name: Option<&str>, values: [f32; 21]) {
+    if let Some((cached_name, cached_object, old_values)) = summaries.get_mut(*index) {
+        cached_name.clear();
+        cached_name.push_str(node_name);
+        match (cached_object, object_name) {
+            (Some(old), Some(new)) => { old.clear(); old.push_str(new); },
+            (slot, value) => *slot = value.map(str::to_owned),
+        }
+        *old_values = values;
+    } else {
+        summaries.push((node_name.to_owned(), object_name.map(str::to_owned), values));
+    }
+    *index += 1;
+}
 
 /// Clone-on-write a shape entity's `NifMaterial` (sharing one private copy across
 /// multiple edits in the same frame via `made_now` / `owned`) and run `mutate`.
@@ -413,9 +501,15 @@ pub(crate) fn root_of(r: u32, view: ModelView, rigs: &Rigs, visuals: &Visuals) -
 
 /// The node entities under `root`, depth first, with their parent's index; an actor's
 /// root first (its skeleton's root node), the rest under it.
-fn walk(root: Entity, nodes: &NodeQuery, rig: &RigNames) -> Vec<(Entity, Option<usize>)> {
-    let mut out = Vec::new();
-    let mut stack: Vec<(Entity, Option<usize>)> = Vec::new();
+fn walk_into(
+    root: Entity,
+    nodes: &NodeQuery,
+    rig: &RigNames,
+    out: &mut Vec<(Entity, Option<usize>)>,
+    stack: &mut Vec<(Entity, Option<usize>)>,
+) {
+    out.clear();
+    stack.clear();
     let top = if rig.root == Some(root) {
         out.push((root, None));
         Some(0)
@@ -432,6 +526,13 @@ fn walk(root: Entity, nodes: &NodeQuery, rig: &RigNames) -> Vec<(Entity, Option<
             stack.extend(ch.iter().rev().map(|c| (c, Some(at))));
         }
     }
+}
+
+/// Owned convenience wrapper for non-hot-path callers.
+fn walk(root: Entity, nodes: &NodeQuery, rig: &RigNames) -> Vec<(Entity, Option<usize>)> {
+    let mut out = Vec::new();
+    let mut stack = Vec::new();
+    walk_into(root, nodes, rig, &mut out, &mut stack);
     out
 }
 
@@ -459,24 +560,35 @@ pub(crate) fn rig_names(r: u32, view: ModelView, rigs: &Rigs) -> RigNames {
         .unwrap_or_default()
 }
 
-/// A node's name: an actor root's from its skeleton, else its `Name`, else the rig's.
-fn name_of(e: Entity, nodes: &NodeQuery, rig: &RigNames) -> String {
+/// A node's name borrowed from its entity or actor rig. Name resolution is shared
+/// with `name_of`, but lookups should not allocate a new String for every node visited.
+fn name_ref<'a>(e: Entity, nodes: &'a NodeQuery<'_, '_>, rig: &'a RigNames) -> &'a str {
     let node = nodes.get(e).ok();
     if let Some(name) = node.as_ref().filter(|n| n.4).and_then(|n| n.0) {
-        return name.as_str().to_string();
+        return name.as_str();
     }
     if rig.root == Some(e) {
-        if let Some(n) = rig.names.get(&e) {
-            return n.clone();
+        if let Some(name) = rig.names.get(&e) {
+            return name;
         }
     }
-    node.and_then(|n| n.0.map(|n| n.as_str().to_string())).or_else(|| rig.names.get(&e).cloned()).unwrap_or_default()
+    node.and_then(|n| n.0.map(Name::as_str))
+        .or_else(|| rig.names.get(&e).map(String::as_str))
+        .unwrap_or_default()
+}
+
+/// An owned node name for publishing a scene tree.
+fn name_of(e: Entity, nodes: &NodeQuery, rig: &RigNames) -> String {
+    name_ref(e, nodes, rig).to_owned()
 }
 
 /// The node of that name under `root`: exactly, else without regard to case.
+/// Borrow names during both passes; a lookup over a large actor rig must not allocate
+/// a temporary String for every candidate node.
 pub(crate) fn find(root: Entity, name: &str, nodes: &NodeQuery, rig: &RigNames) -> Option<Entity> {
     let all = walk(root, nodes, rig);
-    all.iter().map(|(e, _)| *e).find(|&e| name_of(e, nodes, rig) == name).or_else(|| all.iter().map(|(e, _)| *e).find(|&e| name_of(e, nodes, rig).eq_ignore_ascii_case(name)))
+    all.iter().map(|(e, _)| *e).find(|&e| name_ref(e, nodes, rig) == name)
+        .or_else(|| all.iter().map(|(e, _)| *e).find(|&e| name_ref(e, nodes, rig).eq_ignore_ascii_case(name)))
 }
 
 type HeldModels = HashMap<(u32, ModelView, String), Held>;
@@ -739,14 +851,23 @@ fn mirror_game(
     (globals, boxes, mut particles, world, sim): Extra,
     dropped: Dropped,
 ) {
-    let Memory { logged, held, bound_held, pending_held, edit_order, tables, materials, alpha_props, stencil_props, owned, attachment_materials, attachment_alpha, attachment_stencil, props, files } = mem;
+    let Memory {
+        logged, held, bound_held, pending_held, edit_order, tables, materials,
+        alpha_props, stencil_props, owned, attachment_materials, attachment_alpha,
+        attachment_stencil, props, files, watched, seen_watched, wanted,
+        wanted_names, wanted_refs, edits_rest, made_now,
+        walked_scratch, walk_stack_scratch, subtree_ends_scratch, subtree_ancestors_scratch,
+        node_bounds_scratch, ref mut systems_scratch, attached_emitters_scratch, attached_emitters_seen, seen_names_scratch,
+    } = mem;
     game.scene.use_separate_player_models();
     let edits = game.scene.take_targeted_edits();
     // Collect watched refs and wanted vertices upfront so a single per-frame pass
     // indexes rigs, flat drops, and RefVisual roots for every ref touched this frame.
-    let mut watched: Vec<FormId> = game.scene.watched().collect();
+    watched.clear();
+    watched.extend(game.scene.watched());
     if !watched.is_empty() {
-        let mut seen_watched: HashSet<u32> = watched.iter().map(|r| r.0).collect();
+        seen_watched.clear();
+        seen_watched.extend(watched.iter().map(|r| r.0));
         let created = rigs.0.iter().map(|(_, a)| a.reference).filter(|r| r >> 24 == 0xFF).chain(dropped.0.iter().map(|(d, _, _)| d.0));
         for r in std::iter::once(FormId::PLAYER_REF.0).chain(created) {
             if seen_watched.insert(r) {
@@ -754,8 +875,16 @@ fn mirror_game(
             }
         }
     }
-    let wanted: Vec<(FormId, String)> = game.scene.wanted_vertices().cloned().collect();
-    let mut wanted_refs: HashSet<u32> = HashSet::with_capacity(
+    // Recycle the owned node-name strings: wanted vertices persist across frames, so
+    // cloning every name into a fresh String each frame needlessly allocates.
+    wanted_names.extend(wanted.drain(..).map(|(_, node)| node));
+    for (r, node) in game.scene.wanted_vertices() {
+        let mut name = wanted_names.pop().unwrap_or_default();
+        name.clone_from(node);
+        wanted.push((*r, name));
+    }
+    wanted_refs.clear();
+    wanted_refs.reserve(
         edits.len() + held.len() + pending_held.len() + bound_held.len() + watched.len() + wanted.len(),
     );
     for queued in &edits {
@@ -768,8 +897,8 @@ fn mirror_game(
     wanted_refs.extend(bound_held.keys().map(|(r, _, _)| *r));
     wanted_refs.extend(watched.iter().map(|r| r.0));
     wanted_refs.extend(wanted.iter().map(|(r, _)| r.0));
-    let index = MirrorIndex::build(&wanted_refs, &rigs, &visuals, &dropped);
-    let mut edits_rest = Vec::new();
+    let index = MirrorIndex::build(wanted_refs, &rigs, &visuals, &dropped);
+    edits_rest.clear();
     for queued in edits {
         let (view, edit) = queued.edit.into_model();
         let Some(r) = edit_ref(&edit) else { continue };
@@ -830,8 +959,8 @@ fn mirror_game(
         edits_rest.push((view, edit, Some(entity)));
     }
     // The private material copies made in this drain, by shape (`SceneEdit::Material`).
-    let mut made_now: HashMap<Entity, Handle<NifMaterial>> = HashMap::new();
-    for (view, edit, entity) in edits_rest {
+    made_now.clear();
+    for (view, edit, entity) in edits_rest.drain(..) {
         let Some(r) = edit_ref(&edit) else { continue };
         let Some(root) = index.root_of(r.0, view) else { continue };
         let rig = index.rig_names(r.0, view);
@@ -959,7 +1088,7 @@ fn mirror_game(
                     *vals
                 };
                 let Some(e) = entity else { continue };
-                mutate_shape_material(e, &drawn, assets.as_deref_mut(), owned, &mut made_now, &mut commands, |m| {
+                mutate_shape_material(e, &drawn, assets.as_deref_mut(), owned, made_now, &mut commands, |m| {
                     set_material(m, &vals, id);
                 });
             }
@@ -985,7 +1114,7 @@ fn mirror_game(
                     *vals
                 };
                 let Some(e) = entity else { continue };
-                mutate_shape_material(e, &drawn, assets.as_deref_mut(), owned, &mut made_now, &mut commands, |m| {
+                mutate_shape_material(e, &drawn, assets.as_deref_mut(), owned, made_now, &mut commands, |m| {
                     set_alpha_property(m, &vals);
                 });
             }
@@ -1013,7 +1142,7 @@ fn mirror_game(
                 };
                 if item == 0 {
                     if let Some(e) = entity {
-                        mutate_shape_material(e, &drawn, assets.as_deref_mut(), owned, &mut made_now, &mut commands, |m| {
+                        mutate_shape_material(e, &drawn, assets.as_deref_mut(), owned, made_now, &mut commands, |m| {
                             set_stencil_property(m, &vals);
                         });
                     }
@@ -1022,12 +1151,10 @@ fn mirror_game(
         }
     }
     // The held transforms, over this frame's pose.
-    let keys: Vec<(u32, ModelView, String)> = held.keys().cloned().collect();
-    for (r, view, node) in keys {
-        let Some(root) = index.root_of(r, view) else { continue };
-        let rig = index.rig_names(r, view);
-        let h = held[&(r, view, node.clone())];
-        apply_held(root, &node, h, &mut nodes, &rig);
+    for ((r, view, node), h) in held.iter() {
+        let Some(root) = index.root_of(*r, *view) else { continue };
+        let rig = index.rig_names(*r, *view);
+        apply_held(root, node, *h, &mut nodes, &rig);
     }
     // Name-based startup holds acquire a model as soon as it exists. They may
     // wait for a late child only in that model, then become concrete node holds.
@@ -1077,12 +1204,12 @@ fn mirror_game(
     // set's first reads of the player, of Doc's copy and of the pistol, #2132]. Any other
     // reference is told from the frame after a script first asks about it. A game whose
     // scripts never use them walks no tree here.
-    for r in watched {
+    for r in watched.iter().copied() {
         if let Some(model) = index.drawn_flat(r.0) {
             let Some(d) = data.as_deref() else { continue };
             let file = files.entry(model.to_string()).or_insert_with(|| file_tree(d, model));
             let table = tables.entry(model.to_string()).or_insert_with(|| material_table(d, model));
-            let tree = file_scene(r, file, table, held, materials);
+            let tree = file_scene(r, file, table, held, materials, seen_names_scratch);
             if logged.insert(r.0 ^ 0x4000_0000) {
                 info!("nif mirror: {:08X} told from its model file {model:?} (drawn flat), {} nodes, first {:?}", r.0, tree.len(), tree.iter().take(4).map(|n| n.name.as_str()).collect::<Vec<_>>());
             }
@@ -1107,35 +1234,52 @@ fn mirror_game(
                 continue;
             }
             let rig = index.rig_names(r.0, view);
-            let mut seen: HashMap<String, u32> = HashMap::new();
+            seen_names_scratch.clear();
             // Per-view cache keys do not establish per-view file ownership. Until
             // the first-person model's actual shape source is supplied, metadata
             // from MODL/placed systems of the reference is unavailable for that rig.
             let model = if view == ModelView::FirstPerson { None }
                 else { fnv_game::nif_blocks::model_of(game, r) };
+            // Borrow cached model metadata for this view instead of cloning both
+            // complete HashMaps on every frame. First-person views have no source table.
+            let empty_table = HashMap::new();
             let table = match (data.as_deref(), model.as_deref()) {
-                (Some(d), Some(model)) => tables.entry(model.to_string()).or_insert_with(|| material_table(d, model)).clone(),
-                _ => HashMap::new(),
+                (Some(d), Some(model)) => tables.entry(model.to_string()).or_insert_with(|| material_table(d, model)),
+                _ => &empty_table,
             };
+            let empty_props = HashMap::new();
             let props = match (data.as_deref(), model.as_deref()) {
-                (Some(d), Some(model)) => props.entry(model.to_string()).or_insert_with(|| property_table(d, model)).clone(),
-                _ => HashMap::new(),
+                (Some(d), Some(model)) => props.entry(model.to_string()).or_insert_with(|| property_table(d, model)),
+                _ => &empty_props,
             };
-            let systems: Vec<(String, Option<String>, [f32; 21])> = if view == ModelView::FirstPerson { Vec::new() } else { particles
-                .as_deref_mut()
-                .map(|p| crate::particles::placed_systems(p, r.0).into_iter().map(|d| (d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d))).collect())
-                .unwrap_or_default() };
-            let walked = walk(root, &nodes, &rig);
-            let mut attached_emitters: HashMap<Entity, Vec<EmitterSummary>> = HashMap::new();
+            // Refill summaries in place: clearing the Vec would drop each owned
+            // node/object String and force fresh allocations on the next frame.
+            let mut system_count = 0;
+            if view != ModelView::FirstPerson {
+                if let Some(p) = particles.as_deref_mut() {
+                    crate::particles::for_each_placed_system(p, r.0, |d| {
+                        update_emitter_summary(systems_scratch, &mut system_count, &d.name, d.emitter.object.as_deref(), crate::particles::script_values(d));
+                    });
+                }
+            }
+            systems_scratch.truncate(system_count);
+            walk_into(root, &nodes, &rig, walked_scratch, walk_stack_scratch);
+            fill_subtree_ends(walked_scratch, subtree_ends_scratch, subtree_ancestors_scratch);
+            fill_node_bounds(walked_scratch, &globals, &boxes, node_bounds_scratch);
+            let walked = walked_scratch.as_slice();
+            let walked_subtree_ends = subtree_ends_scratch.as_slice();
+            attached_emitters_seen.clear();
             if let Some(p) = particles.as_deref_mut() {
-                for &(e, _) in &walked {
+                for &(e, _) in walked {
                     if let Some(owner) = nodes.get(e).ok().and_then(|n| n.5).and_then(|a| a.emitter_owner) {
-                        attached_emitters.entry(owner).or_insert_with(|| {
-                            crate::particles::instance_systems(p, owner)
-                                .into_iter()
-                                .map(|d| (d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d)))
-                                .collect()
-                        });
+                        if attached_emitters_seen.insert(owner) {
+                            let summaries = attached_emitters_scratch.entry(owner).or_default();
+                            let mut count = 0;
+                            crate::particles::for_each_instance_system(p, owner, |d| {
+                                update_emitter_summary(summaries, &mut count, &d.name, d.emitter.object.as_deref(), crate::particles::script_values(d));
+                            });
+                            summaries.truncate(count);
+                        }
                     }
                 }
             }
@@ -1160,7 +1304,7 @@ fn mirror_game(
                     let (_, t, _, hidden, _, attached) = nodes.get(e).ok()?;
                     let t = root_told.filter(|_| k == 0 && rig.root == Some(e)).unwrap_or(*t);
                     // A name seen before gets ":0", ":1" … [observed: "Object", "Object:0"].
-                    let n = seen.entry(base.to_ascii_lowercase()).or_insert(0);
+                    let n = seen_names_scratch.entry(base.to_ascii_lowercase()).or_insert(0);
                     let shown = if *n == 0 { base.clone() } else { format!("{base}:{}", *n - 1) };
                     *n += 1;
                     // Told in the scripts' angles: the drawn rotation's inverse (`apply_value`).
@@ -1182,12 +1326,12 @@ fn mirror_game(
                     };
                     let emitter = if let Some(attached) = attached {
                         attached.emitter_owner
-                            .and_then(|owner| attached_emitters.get(&owner))
+                            .and_then(|owner| attached_emitters_scratch.get(&owner))
                             .and_then(|list| list.iter().find(|(n, o, _)| n.eq_ignore_ascii_case(&base) || o.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(&base))).map(|s| s.2))
                     } else {
-                        systems.iter().find(|(n, o, _)| n.eq_ignore_ascii_case(&base) || o.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(&base))).map(|s| s.2)
+                        systems_scratch.iter().find(|(n, o, _)| n.eq_ignore_ascii_case(&base) || o.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(&base))).map(|s| s.2)
                     };
-                    let info = NodeInfo { identity: Some(SceneIdentity { model: root.to_bits(), node: e.to_bits() }), bound: node_bound(k, &walked, &globals, &boxes), emitter, alpha, stencil };
+                    let info = NodeInfo { identity: Some(SceneIdentity { model: root.to_bits(), node: e.to_bits() }), bound: node_bound(k, walked_subtree_ends[k], node_bounds_scratch), emitter, alpha, stencil };
                     Some(SceneNode {
                         name: shown,
                         parent,
@@ -1207,8 +1351,7 @@ fn mirror_game(
             if let (true, ModelView::Reference, Some(d), Some(model)) = (unnamed, view, data.as_deref(), model.as_deref()) {
                 let file = files.entry(model.to_string()).or_insert_with(|| file_tree(d, model));
                 if !file.is_empty() {
-                    let table = tables.entry(model.to_string()).or_insert_with(|| material_table(d, model));
-                    let tree = file_scene(r, file, table, held, materials);
+                    let tree = file_scene(r, file, table, held, materials, seen_names_scratch);
                     if logged.insert(r.0 ^ 0x2000_0000) {
                         info!("nif mirror: {:08X} drawn without node names: told from its model file {model:?}, {} nodes, first {:?}", r.0, tree.len(), tree.iter().take(4).map(|n| n.name.as_str()).collect::<Vec<_>>());
                     }
@@ -1225,7 +1368,7 @@ fn mirror_game(
     // The vertices of the shapes scripts asked about (SUP's NifBlockGetVerticles), in the
     // shape's own space as its mesh holds them; none for a mesh kept on the GPU only
     // [hypothesis: a skinned shape's are its bind pose].
-    for (r, node) in wanted {
+    for (r, node) in wanted.drain(..) {
         let view = concrete_view(r.0, ModelView::Reference);
         let verts = index
             .root_of(r.0, view)
@@ -1238,6 +1381,7 @@ fn mirror_game(
                 _ => None,
             });
         game.scene.set_vertices(r, &node, verts);
+        wanted_names.push(node);
     }
 }
 
@@ -1258,6 +1402,24 @@ mod camera_overlay_tests;
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn subtree_ends_cover_each_depth_first_branch() {
+        let mut world = World::new();
+        let entities: Vec<_> = (0..7).map(|_| world.spawn_empty().id()).collect();
+        let tree = [
+            (entities[0], None),
+            (entities[1], Some(0)),
+            (entities[2], Some(1)),
+            (entities[3], Some(1)),
+            (entities[4], Some(0)),
+            (entities[5], None),
+            (entities[6], Some(5)),
+        ];
+        let mut ends = Vec::new();
+        fill_subtree_ends(&tree, &mut ends, &mut Vec::new());
+        assert_eq!(ends, vec![5, 4, 3, 4, 5, 7, 7]);
+    }
 
     /// The light in the air draws solid cores of some shapes (solid_cores.rs, #3032), loose
     /// entities of their own: switching it on and off leaves the shapes' components (their
@@ -1291,7 +1453,7 @@ mod tests {
                 .run_system_once(move |rigs: Rigs, visuals: Visuals, nodes: NodeQuery, dropped: Dropped| {
                     let tops = [R, 8, 9].map(|r| root_of(r, ModelView::Reference, &rigs, &visuals));
                     let drawn: Vec<Entity> = visuals.iter().map(|v| v.0).collect();
-                    (tops, drawn, walk(root, &nodes, &RigNames::default()), drawn_flat(9, &dropped))
+                    (tops, drawn, { let mut out = Vec::new(); let mut stack = Vec::new(); walk_into(root, &nodes, &RigNames::default(), &mut out, &mut stack); out }, drawn_flat(9, &dropped))
                 })
                 .unwrap();
             (kept, seen)

@@ -300,15 +300,19 @@ pub fn extract_skins(
 
     // Extract the transforms for all joints from the scene, and write them into
     // the staging buffer at the appropriate spot.
-    for (skin_entity, skin) in &skinned_meshes {
-        extract_joints_for_skin(
-            skin_entity.into(),
-            skin,
-            skin_uniforms,
-            &changed_skinned_meshes,
-            &skinned_mesh_inverse_bindposes,
-            &changed_transforms,
-        );
+    // Most frames have no changed joint transforms. In that case every per-joint
+    // lookup below would fail, so skip walking every skinned mesh entirely.
+    if !changed_transforms.is_empty() {
+        for (skin_entity, skin) in &skinned_meshes {
+            extract_joints_for_skin(
+                skin_entity.into(),
+                skin,
+                skin_uniforms,
+                &changed_skinned_meshes,
+                &skinned_mesh_inverse_bindposes,
+                &changed_transforms,
+            );
+        }
     }
 
     // Delete skins that became invisible.

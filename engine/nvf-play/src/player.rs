@@ -344,7 +344,7 @@ struct Status {
     commanded: f32,
     touched: BTreeSet<u32>,
     touched_terrain: bool,
-    last: Option<CharacterStep>,
+    last_sliding: bool,
     waiting_frames: u32,
 }
 
@@ -364,7 +364,7 @@ impl Status {
                 Owner::Character { .. } | Owner::Actor { .. } => {}
             }
         }
-        self.last = Some(s.clone());
+        self.last_sliding = s.sliding;
     }
 }
 
@@ -1464,11 +1464,18 @@ fn interior_net(
 /// it is put back on the ground (logged as a warning).
 const FELL_THROUGH: f32 = 1000.0;
 
+/// Reusable NPC movement plan produced before applying each fixed-step batch.
+type NpcMovementPlan = (bool, fnv_phys::CharacterStep, fnv_phys::Push);
+
+/// Per-system scratch buffers retained between frames.
+type MovementScratch = (Vec<[f32; 2]>, Vec<crate::blocking::Push>, Vec<NpcMovementPlan>);
+
 /// Fixed steps of the character for the frame's time; the camera's feet between the last
 /// two.
 #[allow(clippy::too_many_arguments)]
 fn step(
     mut stroke_time: Local<f32>,
+    mut movement_scratch: Local<MovementScratch>,
     time: Res<Time>,
     state: Res<State<PlayState>>,
     d: Res<PlayWorld>,
@@ -1492,6 +1499,9 @@ fn step(
         // menu, and a frame later back where it was.)
         return;
     }
+    // Split the tuple borrow once: taking each field through Local separately makes the
+    // borrow checker treat the second field as a second mutable borrow of the whole Local.
+    let (walking_scratch, pushes_scratch, plans_scratch) = &mut *movement_scratch;
     // Measuring: the frame's time, always, for the physics rate's guard (`PhysRate`); with
     // `--log-frame-times` each step's time and the counts too, into `PhysLoad`.
     let mut meter = crate::phys_load::Meter::start(load.as_deref_mut(), rate.as_deref_mut());
@@ -1511,7 +1521,7 @@ fn step(
         for _ in 0..n {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, walking_scratch, pushes_scratch, plans_scratch, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1553,7 +1563,7 @@ fn step(
             // Not falling: no fall, landing or fall damage while it flies.
             c.grounded = true;
             c.ground_gap = Some(0.0);
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, walking_scratch, pushes_scratch, plans_scratch, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1701,14 +1711,16 @@ fn step(
         let blocks_span = info_span!("phys::blocks").entered();
         let mut listed = None;
         let mut go = [vx, vy];
-        let mut walking: Vec<[f32; 2]> = p.npcs.values().map(|b| b.velocity).collect();
+        let (walking, pushes) = (&mut *walking_scratch, &mut *pushes_scratch);
+        walking.clear();
+        walking.extend(p.npcs.values().map(|b| b.velocity));
         let mut pushed = [0.0f32; 2];
         c.passes_characters = blocks.is_some();
         for n in p.npcs.values_mut() {
             n.ch.passes_characters = blocks.is_some();
         }
         if let Some(b) = blocks.as_deref_mut() {
-            use crate::blocking::{clip, Block, Push, PLAYER};
+            use crate::blocking::{clip, Block, PLAYER};
             b.player_held = (b.player_held - dt).max(0.0);
             let standing = go == [0.0, 0.0] && c.grounded && !c.swimming && b.player_held <= dt * 0.5;
             let placed = b.list.len();
@@ -1718,7 +1730,7 @@ fn step(
             listed = Some(all.len());
             // First the walking actors: what they push is their owner's to move, but for
             // the player, which their pushes move in this step.
-            let mut pushes: Vec<Push> = Vec::new();
+            pushes.clear();
             let mut stopped = false;
             for (v, n) in walking.iter_mut().zip(p.npcs.values()) {
                 let asked = *v;
@@ -1726,7 +1738,7 @@ fn step(
                 *v = if b.carried.contains(&n.ch.id) {
                     crate::blocking::clip_pushing_nobody(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all)
                 } else {
-                    clip(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all, &mut pushes)
+                    clip(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all, &mut *pushes)
                 };
                 stopped |= *v != asked;
             }
@@ -1737,7 +1749,7 @@ fn step(
             pushes.retain(|p| p.actor != PLAYER);
             b.steps_pushing[1] += u64::from(!pushes.is_empty());
             b.steps_pushing[2] += u64::from(pushed != [0.0, 0.0]);
-            b.pushes.extend(pushes);
+            b.pushes.append(pushes);
             go = [go[0] + pushed[0] / dt, go[1] + pushed[1] / dt];
             let (asked, before) = (go, b.pushes.len());
             go = clip(PLAYER, go, c.feet, c.params.radius, c.params.height, dt, &mut all, &mut b.pushes);
@@ -1801,7 +1813,7 @@ fn step(
             }
         }
         drop(move_span);
-        move_npcs(&mut p.world, &mut p.npcs, walking, falls.as_deref_mut(), &mut fell, dt);
+        move_npcs(&mut p.world, &mut p.npcs, walking, plans_scratch, falls.as_deref_mut(), &mut fell, dt);
         {
             let _span = info_span!("phys::world_step").entered();
             p.world.step();
@@ -1839,7 +1851,8 @@ fn step(
 fn move_npcs(
     world: &mut fnv_phys::PhysWorld,
     npcs: &mut std::collections::BTreeMap<u32, crate::phys::NpcBody>,
-    walking: Vec<[f32; 2]>,
+    walking: &[[f32; 2]],
+    plans: &mut Vec<(bool, fnv_phys::CharacterStep, fnv_phys::Push)>,
     mut falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
     dt: f32,
@@ -1847,21 +1860,29 @@ fn move_npcs(
     let plan_span = info_span!("phys::npc_plan").entered();
     world.update_queries_for(fnv_phys::QueryConsumer::Npc);
     let reader = &*world;
-    let mut moving: Vec<(u32, &mut crate::phys::NpcBody, [f32; 2])> = npcs.iter_mut().zip(walking).map(|((&id, b), v)| (id, b, v)).collect();
     let plan = |b: &mut crate::phys::NpcBody, v: [f32; 2]| {
         b.prev_feet = b.ch.feet;
         let was_footing = crate::phys::step_lift::footing(&b.ch);
         let (s, push) = reader.plan_move(&mut b.ch, CharacterInput { velocity: v, jump: std::mem::take(&mut b.jump), ..Default::default() });
         (was_footing, s, push)
     };
-    let plans: Vec<_> = if moving.len() < PARALLEL_MOVES {
-        moving.iter_mut().map(|(_, b, v)| plan(b, *v)).collect()
+    // Small NPC sets are cheaper to walk twice than to allocate a temporary Vec of
+    // mutable body references every fixed step. Keep the parallel path for larger sets.
+    // Keep the plan buffer across fixed steps; small NPC groups no longer allocate a
+    // fresh result Vec on every tick.
+    plans.clear();
+    if npcs.len().min(walking.len()) < PARALLEL_MOVES {
+        plans.extend(npcs.iter_mut().zip(walking.iter().copied()).map(|((_, b), v)| plan(b, v)));
     } else {
-        moving.par_chunk_map_mut(ComputeTaskPool::get(), MOVE_CHUNK, |_, chunk| chunk.iter_mut().map(|(_, b, v)| plan(b, *v)).collect::<Vec<_>>()).into_iter().flatten().collect()
-    };
+        let mut moving: Vec<(u32, &mut crate::phys::NpcBody, [f32; 2])> =
+            npcs.iter_mut().zip(walking.iter().copied()).map(|((&id, b), v)| (id, b, v)).collect();
+        plans.extend(moving.par_chunk_map_mut(ComputeTaskPool::get(), MOVE_CHUNK, |_, chunk| {
+            chunk.iter_mut().map(|(_, b, v)| plan(b, *v)).collect::<Vec<_>>()
+        }).into_iter().flatten());
+    }
     drop(plan_span);
     let _apply = info_span!("phys::npc_apply").entered();
-    for ((id, b, _), (was_footing, s, push)) in moving.into_iter().zip(plans) {
+    for ((&id, b), (was_footing, s, push)) in npcs.iter_mut().zip(plans.drain(..)) {
         world.apply_move(&b.ch, push);
         let (f, from) = (b.ch.feet, b.prev_feet);
         b.lift.step(f[2] - from[2], (f[0] - from[0]).hypot(f[1] - from[1]), was_footing && crate::phys::step_lift::footing(&b.ch), dt);
@@ -1884,15 +1905,19 @@ fn step_npcs_alone(
     world: &mut fnv_phys::PhysWorld,
     npcs: &mut std::collections::BTreeMap<u32, crate::phys::NpcBody>,
     actor_block_radii: &std::collections::HashMap<u32, f32>,
+    walking: &mut Vec<[f32; 2]>,
+    pushes: &mut Vec<crate::blocking::Push>,
+    plans: &mut Vec<(bool, fnv_phys::CharacterStep, fnv_phys::Push)>,
     player: Option<([f32; 3], f32, f32)>,
     blocks: Option<&mut crate::blocking::ActorBlocks>,
     falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
 ) -> Option<usize> {
-    use crate::blocking::{clip, Block, Push, PLAYER};
+    use crate::blocking::{clip, Block, PLAYER};
     let dt = world.params.dt;
     let mut listed = None;
-    let mut walking: Vec<[f32; 2]> = npcs.values().map(|b| b.velocity).collect();
+    walking.clear();
+    walking.extend(npcs.values().map(|b| b.velocity));
     for n in npcs.values_mut() {
         n.ch.passes_characters = blocks.is_some();
     }
@@ -1904,7 +1929,7 @@ fn step_npcs_alone(
             all.push(Block::character(PLAYER, feet, radius, height, false));
         }
         listed = Some(all.len());
-        let mut pushes: Vec<Push> = Vec::new();
+        pushes.clear();
         let mut stopped = false;
         for (v, n) in walking.iter_mut().zip(npcs.values()) {
             let asked = *v;
@@ -1912,18 +1937,18 @@ fn step_npcs_alone(
             *v = if b.carried.contains(&n.ch.id) {
                 crate::blocking::clip_pushing_nobody(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all)
             } else {
-                clip(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all, &mut pushes)
+                clip(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all, pushes)
             };
             stopped |= *v != asked;
         }
         b.steps_actor_blocked += u64::from(stopped);
         pushes.retain(|p| p.actor != PLAYER);
         b.steps_pushing[1] += u64::from(!pushes.is_empty());
-        b.pushes.extend(pushes);
+        b.pushes.append(pushes);
         all.truncate(placed);
         b.list = all;
     }
-    move_npcs(world, npcs, walking, falls, fell, dt);
+    move_npcs(world, npcs, walking, plans, falls, fell, dt);
     listed
 }
 
@@ -1998,7 +2023,7 @@ fn log_status(time: Res<Time>, phys: Res<PhysState>, player: Res<Player>, mut st
         s.steps,
         s.grounded_steps,
         s.steps,
-        s.last.as_ref().is_some_and(|l| l.sliding),
+        s.last_sliding,
         s.moved / s.elapsed,
         s.commanded / s.elapsed,
         if s.touched_terrain { " terrain" } else { "" },

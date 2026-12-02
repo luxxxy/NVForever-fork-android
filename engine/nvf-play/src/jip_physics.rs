@@ -33,7 +33,13 @@ impl Plugin for JipPhysicsPlugin {
     }
 }
 
-fn apply(script: Option<ResMut<ScriptState>>, phys: Option<ResMut<PhysState>>, mut knocks: MessageWriter<Knockback>, mut gravity: Local<Option<[f32; 3]>>) {
+fn apply(
+    script: Option<ResMut<ScriptState>>,
+    phys: Option<ResMut<PhysState>>,
+    mut knocks: MessageWriter<Knockback>,
+    mut gravity: Local<Option<[f32; 3]>>,
+    mut watched: Local<Vec<FormId>>,
+) {
     let (Some(mut script), Some(mut phys)) = (script, phys) else { return };
     let Some(rt) = script.rt.as_mut() else { return };
     let g = &mut rt.game;
@@ -69,19 +75,22 @@ fn apply(script: Option<ResMut<ScriptState>>, phys: Option<ResMut<PhysState>>, m
             }
         }
     }
-    let watched: Vec<FormId> = g.phys_watched().collect();
+    // Keep the watched-reference list's allocation across frames. The script runtime
+    // can expose the same set repeatedly, and collecting it into a fresh Vec each frame
+    // needlessly allocates on this per-frame bridge.
+    watched.clear();
+    watched.extend(g.phys_watched());
     if watched.is_empty() {
         return;
     }
     p.world.update_queries();
-    for r in watched {
-        let view = view_of(p, r);
-        g.set_phys_view(r, view);
+    for r in watched.iter().copied() {
+        g.update_phys_view(r, |view| view_of(p, r, view));
     }
 }
 
 /// A reference's physics as the scripts see it; `None` when it has none.
-fn view_of(p: &mut PhysState, r: FormId) -> Option<PhysView> {
+fn view_of(p: &mut PhysState, r: FormId, view: &mut PhysView) -> bool {
     let ch = if r == FormId::PLAYER_REF { p.player.as_ref() } else { p.npcs.get(&r.0).map(|n| &n.ch) };
     let ground = ch.and_then(|c| {
         if !c.grounded {
@@ -100,40 +109,58 @@ fn view_of(p: &mut PhysState, r: FormId) -> Option<PhysView> {
             None => (None, None),
         })
     });
-    let bodies: Vec<PhysBody> = p
-        .world
-        .script_bodies(r.0)
-        .into_iter()
-        .map(|b| PhysBody {
-            node: b.node,
-            layer: b.layer,
-            dynamic: b.dynamic,
-            linvel: b.linvel,
-            angvel: b.angvel,
-            rotation: b.rotation,
-            mass: b.mass,
-            friction: b.friction,
-            restitution: b.restitution,
-            linear_damping: b.linear_damping,
-            angular_damping: b.angular_damping,
-            inertia: b.inertia,
-        })
-        .collect();
-    if bodies.is_empty() && ch.is_none() {
-        return None;
+    // Update existing bodies in place. Clearing and refilling each retained node-name
+    // String reuses its allocation when the collision node is unchanged.
+    let mut body_count = 0;
+    p.world.for_each_script_body_ref(r.0, |b| {
+        if body_count == view.bodies.len() {
+            view.bodies.push(PhysBody::default());
+        }
+        let target = &mut view.bodies[body_count];
+        match b.node {
+            Some(node) => {
+                if let Some(existing) = target.node.as_mut() {
+                    existing.clear();
+                    existing.push_str(node);
+                } else {
+                    target.node = Some(node.to_owned());
+                }
+            }
+            None => target.node = None,
+        }
+        target.layer = b.layer;
+        target.dynamic = b.dynamic;
+        target.linvel = b.linvel;
+        target.angvel = b.angvel;
+        target.rotation = b.rotation;
+        target.mass = b.mass;
+        target.friction = b.friction;
+        target.restitution = b.restitution;
+        target.linear_damping = b.linear_damping;
+        target.angular_damping = b.angular_damping;
+        target.inertia = b.inertia;
+        body_count += 1;
+    });
+    view.bodies.truncate(body_count);
+    if view.bodies.is_empty() && ch.is_none() {
+        return false;
     }
-    let mut contacts: Vec<FormId> = p
-        .world
-        .ref_contacts(r.0)
-        .into_iter()
-        .filter(|(_, _, d)| *d <= 0.5)
-        .filter_map(|(_, o, _)| match o? {
-            Owner::Ref { form_id, .. } | Owner::Actor { form_id, .. } if form_id != r.0 => Some(FormId(form_id)),
-            _ => None,
-        })
-        .collect();
-    contacts.sort();
-    contacts.dedup();
-    let grabbable = ch.is_none() && bodies.iter().any(|b| b.dynamic) && p.world.ref_mass(r.0).is_some_and(|m| m <= GRAB_MAX_MASS);
-    Some(PhysView { bodies, contacts, grabbable, ground, phantom: false })
+    view.contacts.clear();
+    p.world.for_each_ref_contact(r.0, |_, owner, distance| {
+        if distance <= 0.5 {
+            if let Some(Owner::Ref { form_id, .. } | Owner::Actor { form_id, .. }) = owner {
+                if form_id != r.0 {
+                    view.contacts.push(FormId(form_id));
+                }
+            }
+        }
+    });
+    view.contacts.sort();
+    view.contacts.dedup();
+    view.grabbable = ch.is_none()
+        && view.bodies.iter().any(|b| b.dynamic)
+        && p.world.ref_mass(r.0).is_some_and(|m| m <= GRAB_MAX_MASS);
+    view.ground = ground;
+    view.phantom = false;
+    true
 }

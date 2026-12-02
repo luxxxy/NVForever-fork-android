@@ -1,24 +1,28 @@
 name: android-test-apk
+# Rebuild trigger: Medium texture quality default
 
 on:
   workflow_dispatch:
   push:
     branches:
       - android/poco-m8-optimization
+      - android/phase-6-cpu-optimization
     paths:
       - 'android/**'
       - 'engine/nvf-android/**'
       - 'engine/nvforever/**'
       - 'engine/vendor/bevy_render/**'
+      - 'engine/vendor/bevy_pbr/**'
+      - 'engine/vendor/bevy_core_pipeline/**'
       - 'tools/android/**'
       - 'docs/design/android-performance-capture.md'
       - '.github/workflows/android.yml'
   pull_request:
     paths:
       - 'android/**'
-      - 'engine/vendor/bevy_render/**'
-      - 'engine/nvf-android/**'
-      - 'engine/nvforever/**'
+      - 'engine/**'
+      - 'crates/**'
+      - 'vendor/**'
       - 'tools/android/**'
       - '.github/workflows/android.yml'
 
@@ -157,11 +161,22 @@ jobs:
           unzip -p android/app/build/outputs/apk/debug/app-debug.apk lib/arm64-v8a/libnvf_android.so > "$RUNNER_TEMP/libnvf-launcher-check.so"
           "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" --dynamic --defined-only "$RUNNER_TEMP/libnvf-launcher-check.so" |
             grep -E ' T Java_org_nvforever_android_MobileLauncher_request$'
+      - name: Stage verified Android artifacts
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/nvforever-android-artifacts"
+          mkdir -p "$out"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$out/"
+          cp android-apk-verification.json android-release-apk-verification.json "$out/"
+          signed_release=android/app/build/outputs/apk/release/app-release.apk
+          if [[ -f "$signed_release" ]]; then
+            cp "$signed_release" "$out/"
+            echo "Signed Preview-compatible release APK included."
+          else
+            echo "No Preview signing key configured; omitting the unsigned release APK."
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: NVForever-Android-arm64-test
-          path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android-apk-verification.json
-            android-release-apk-verification.json
+          path: ${{ runner.temp }}/nvforever-android-artifacts/*
           if-no-files-found: error

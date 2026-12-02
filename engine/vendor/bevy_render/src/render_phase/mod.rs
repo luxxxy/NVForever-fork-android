@@ -2315,8 +2315,51 @@ pub fn sort_phase_system<I>(
         // per-item sort keys (which can include view-space distance work) and invoking
         // the sort implementation when there is nothing to reorder.
         if phase.items.len() > 1 {
+            // Keep key generation and ordering separately visible in trace captures:
+            // distance calculation and sorting have different CPU cost profiles.
+            #[cfg(feature = "trace")]
+            {
+                let _span = bevy_log::info_span!(
+                    "render_phase_recalculate_sort_keys",
+                    item_count = phase.items.len(),
+                ).entered();
+                phase.recalculate_sort_keys(view);
+            }
+            #[cfg(not(feature = "trace"))]
             phase.recalculate_sort_keys(view);
-            phase.sort();
+
+            // Check ordering once here, before dispatching to the phase-specific
+            // stable/unstable sort. This avoids repeating the same linear scan in
+            // custom sort implementations when a phase actually needs reordering.
+            #[cfg(feature = "trace")]
+            let already_sorted = {
+                let _span = bevy_log::info_span!(
+                    "render_phase_order_check",
+                    item_count = phase.items.len(),
+                ).entered();
+                phase.items
+                    .values()
+                    .zip(phase.items.values().skip(1))
+                    .all(|(previous, next)| previous.sort_key() <= next.sort_key())
+            };
+            #[cfg(not(feature = "trace"))]
+            let already_sorted = phase.items
+                .values()
+                .zip(phase.items.values().skip(1))
+                .all(|(previous, next)| previous.sort_key() <= next.sort_key());
+
+            if !already_sorted {
+                #[cfg(feature = "trace")]
+                {
+                    let _span = bevy_log::info_span!(
+                        "render_phase_sort",
+                        item_count = phase.items.len(),
+                    ).entered();
+                    phase.sort();
+                }
+                #[cfg(not(feature = "trace"))]
+                phase.sort();
+            }
         }
     }
 }
