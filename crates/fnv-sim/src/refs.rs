@@ -289,6 +289,8 @@ impl RefTable {
     /// Build on an existing Layer 3 [`WorldIndex`], which decides which references
     /// exist and which cell each is in (one rule for the renderer and the simulation).
     pub fn from_index(lo: &LoadOrder, schema: &Schema, ix: &WorldIndex) -> RefTable {
+        #[cfg(target_os = "android")]
+        let started = std::time::Instant::now();
         let mut t = RefTable::default();
         for &(pi, fid) in &lo.unmappable {
             t.issues.note("record FormID outside master list", || {
@@ -306,6 +308,8 @@ impl RefTable {
             }
         }
         ids.sort_unstable_by_key(|x| x.0);
+        #[cfg(target_os = "android")]
+        let candidates = ids.len();
         let loaded: Vec<(Option<PlacedRef>, bool, Issues)> = ids
             .par_iter()
             .map(|&(fid, e)| {
@@ -380,6 +384,13 @@ impl RefTable {
                 t.refs.insert(pr.id, pr);
             }
         }
+        #[cfg(target_os = "android")]
+        eprintln!(
+            "startup refs: {} placed, {} deleted, {candidates} candidates, built in {:.2}s",
+            t.refs.len(),
+            t.deleted,
+            started.elapsed().as_secs_f64()
+        );
         t
     }
 
