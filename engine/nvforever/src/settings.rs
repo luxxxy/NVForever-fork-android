@@ -1153,6 +1153,19 @@ fn register_graphics(app: &mut App) {
         Setting { key: CLOUDS_KEY, group: GROUP_GRAPHICS, label: "Volumetric clouds (experimental)", note: CLOUDS_NOTE, switches: "--graphics-only", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| CLOUD_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: clouds_chosen, pick: take_clouds, save: clouds_chosen, load: take_clouds, ask_keep: false },
     );
+    // Texture resolution cap: skip the largest DDS mip levels before GPU upload.
+    add_choice_list(
+        app,
+        Setting { key: "texture-quality", group: GROUP_GRAPHICS, label: "Texture quality", note: "Caps the largest texture dimension. Lower settings skip the largest mip levels when loading DDS textures, reducing GPU memory use. Existing textures are replaced as cells load; restart for a complete refresh.", switches: "--graphics", get: |_| false, set: |_, _| {}, slider: None },
+        ChoiceList {
+            names: |_| ["Low", "Medium", "High", "Ultra"].iter().map(|s| s.to_string()).collect(),
+            chosen: texture_quality_chosen,
+            pick: take_texture_quality,
+            save: texture_quality_chosen,
+            load: take_texture_quality,
+            ask_keep: false,
+        },
+    );
     let switches: [Switch; 25] = [
         (
             "fine-shadows",
@@ -1512,6 +1525,24 @@ fn take_ao(world: &mut World, text: &str) -> bool {
         g.ambient_occlusion = true;
         g.ambient_occlusion_level = level;
     }
+    true
+}
+
+/// Texture quality's saved choice; it affects DDS mip selection for future texture loads.
+const TEXTURE_QUALITY_CHOICES: [&str; 4] = ["Low", "Medium", "High", "Ultra"];
+
+fn texture_quality_chosen(_: &World) -> String {
+    match nvf_assets::texture::texture_max_dimension() {
+        0..=512 => "Low",
+        513..=1024 => "Medium",
+        1025..=2048 => "High",
+        _ => "Ultra",
+    }.to_string()
+}
+
+fn take_texture_quality(_: &mut World, text: &str) -> bool {
+    let Some(i) = TEXTURE_QUALITY_CHOICES.iter().position(|v| v.eq_ignore_ascii_case(text.trim())) else { return false };
+    nvf_assets::texture::set_texture_max_dimension([512, 1024, 2048, 4096][i]);
     true
 }
 
