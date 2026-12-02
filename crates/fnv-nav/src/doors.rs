@@ -172,6 +172,8 @@ pub const STOP_MARGIN: f32 = 24.0;
 /// cell (deleted references left out). Which of them can actually open (their model has
 /// "Open" and "Close" sequences) is for the caller to say: fnv-nav does not read models.
 pub fn in_place_doors(lo: &LoadOrder, schema: &Schema, ix: &WorldIndex) -> Vec<InPlaceDoor> {
+    #[cfg(target_os = "android")]
+    let started = std::time::Instant::now();
     use rayon::prelude::*;
     use fnv_world::fields::{winner, Fields};
     let mut ids: Vec<(u32, u32)> = ix.refs.iter().filter(|(_, e)| &e.sig == b"REFR").map(|(&r, e)| (r, e.cell)).collect();
@@ -190,6 +192,8 @@ pub fn in_place_doors(lo: &LoadOrder, schema: &Schema, ix: &WorldIndex) -> Vec<I
     // transform of each reference in parallel too; both operations are read-only and
     // dominate this pass on large load orders. Sort the result to keep graph construction
     // deterministic regardless of Rayon scheduling.
+    #[cfg(target_os = "android")]
+    let candidates = doors.len();
     let mut base_ids: Vec<u32> = doors.iter().map(|&(_, _, base)| base).collect();
     base_ids.sort_unstable();
     base_ids.dedup();
@@ -218,6 +222,12 @@ pub fn in_place_doors(lo: &LoadOrder, schema: &Schema, ix: &WorldIndex) -> Vec<I
         })
         .collect();
     out.sort_unstable_by_key(|door| door.door);
+    #[cfg(target_os = "android")]
+    eprintln!(
+        "startup nav doors: {candidates} candidates, {} placed, built in {:.2}s",
+        out.len(),
+        started.elapsed().as_secs_f64()
+    );
     out
 }
 
