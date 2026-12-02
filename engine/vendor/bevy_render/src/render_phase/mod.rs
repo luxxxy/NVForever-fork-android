@@ -2328,16 +2328,38 @@ pub fn sort_phase_system<I>(
             #[cfg(not(feature = "trace"))]
             phase.recalculate_sort_keys(view);
 
+            // Check ordering once here, before dispatching to the phase-specific
+            // stable/unstable sort. This avoids repeating the same linear scan in
+            // custom sort implementations when a phase actually needs reordering.
             #[cfg(feature = "trace")]
-            {
+            let already_sorted = {
                 let _span = bevy_log::info_span!(
-                    "render_phase_sort",
+                    "render_phase_order_check",
                     item_count = phase.items.len(),
                 ).entered();
+                phase.items
+                    .values()
+                    .zip(phase.items.values().skip(1))
+                    .all(|(previous, next)| previous.sort_key() <= next.sort_key())
+            };
+            #[cfg(not(feature = "trace"))]
+            let already_sorted = phase.items
+                .values()
+                .zip(phase.items.values().skip(1))
+                .all(|(previous, next)| previous.sort_key() <= next.sort_key());
+
+            if !already_sorted {
+                #[cfg(feature = "trace")]
+                {
+                    let _span = bevy_log::info_span!(
+                        "render_phase_sort",
+                        item_count = phase.items.len(),
+                    ).entered();
+                    phase.sort();
+                }
+                #[cfg(not(feature = "trace"))]
                 phase.sort();
             }
-            #[cfg(not(feature = "trace"))]
-            phase.sort();
         }
     }
 }
