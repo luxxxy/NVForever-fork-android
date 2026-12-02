@@ -10,6 +10,7 @@ on:
       - 'android/**'
       - 'engine/nvf-android/**'
       - 'engine/nvforever/**'
+      - 'engine/nvf-assets/**'
       - 'crates/fnv-sim/**'
       - 'crates/fnv-nav/**'
       - 'crates/fnv-world/**'
