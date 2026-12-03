@@ -2465,6 +2465,7 @@ pub fn draw_waiting_actors(
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
     mut loaded_cells: Local<HashSet<Entity>>,
+    mut waiting_scratch: Local<Vec<WaitingActor>>,
 ) {
     if streamer.waiting.is_empty() {
         return;
@@ -2479,7 +2480,10 @@ pub fn draw_waiting_actors(
     loaded_cells.clear();
     loaded_cells.extend(s.loaded.values().copied());
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
-    for w in std::mem::take(&mut s.waiting) {
+    // Keep both queue allocations alive across frames instead of replacing the
+    // streamer's Vec with a fresh allocation on every pass.
+    std::mem::swap(&mut s.waiting, &mut *waiting_scratch);
+    for w in waiting_scratch.drain(..) {
         if !loaded_cells.contains(&w.cell) {
             continue;
         }
