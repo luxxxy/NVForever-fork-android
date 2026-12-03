@@ -2456,6 +2456,7 @@ fn spawn_or_wait(
 
 /// Draw the placed actors waiting for their parts ([`Streamer::waiting`]) whose parts
 /// are in; those of cells gone since are dropped.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_waiting_actors(
     mut commands: Commands,
     mut streamer: ResMut<Streamer>,
