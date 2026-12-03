@@ -15,7 +15,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, T
 use bevy::asset::AssetHandleProvider;
 use fnv_dds::{to_rgba8, Dds, Format};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 /// The interpretation requested by a texture consumer. Linear data is never
@@ -271,6 +271,29 @@ pub fn resolved_path(raw_path: &str, exists: impl Fn(&str) -> bool) -> String {
 /// renderer's graphics settings say otherwise: nvforever `graphics.rs`).
 static ANISOTROPY: AtomicU16 = AtomicU16::new(8);
 
+/// Maximum dimension of DDS textures uploaded to the GPU. Lower settings select a
+/// smaller authored mip level, preserving the original mip chain and filtering.
+static MAX_TEXTURE_DIMENSION: AtomicU32 = AtomicU32::new(1024);
+
+pub fn texture_max_dimension() -> u32 {
+    MAX_TEXTURE_DIMENSION.load(Ordering::Relaxed)
+}
+
+pub fn set_texture_max_dimension(max: u32) {
+    MAX_TEXTURE_DIMENSION.store(max.clamp(256, 16384).next_power_of_two(), Ordering::Relaxed);
+}
+
+fn mip_skip(width: u32, height: u32) -> usize {
+    let cap = texture_max_dimension();
+    let mut side = width.max(height);
+    let mut skip = 0;
+    while side > cap && side > 1 {
+        side >>= 1;
+        skip += 1;
+    }
+    skip
+}
+
 /// Set the anisotropic filtering (1, 2, 4, 8 or 16) of textures made from now on.
 pub fn set_anisotropy(clamp: u16) {
     ANISOTROPY.store(clamp.clamp(1, 16), Ordering::Relaxed);
@@ -310,9 +333,10 @@ fn dds_texture(bytes: &[u8], usage: TextureUsage, bc_supported: bool, top_only: 
 fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, top_only: bool) -> Result<DecodedTexture, String> {
     let srgb = usage == TextureUsage::Color;
     let dds = Dds::parse(bytes).map_err(|e| e.to_string())?;
-    let levels = if top_only { &dds.levels[0][..1] } else { &dds.levels[0][..] };
-    colour_shape_ok(&dds, levels.len() as u32)?;
-    let (w, h) = (dds.header.width, dds.header.height);
+    let skip = mip_skip(dds.header.width, dds.header.height).min(dds.levels[0].len().saturating_sub(1));
+    let levels = if top_only { &dds.levels[0][skip..skip + 1] } else { &dds.levels[0][skip..] };
+    colour_shape_ok(&dds, (skip + levels.len()) as u32)?;
+    let (w, h) = ((dds.header.width >> skip).max(1), (dds.header.height >> skip).max(1));
     // The GPU takes block formats only when the top level's sides are multiples of 4.
     let aligned = w % 4 == 0 && h % 4 == 0;
     // The colour space follows the role, never a DX10 header's `_SRGB` code (#2981,
@@ -325,7 +349,7 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
                 // parsed mip levels and the caller's diffuse/linear colour intent.
                 let mut out = Vec::new();
                 for (m, l) in levels.iter().enumerate() {
-                    let (lw, lh) = dds.header.level_dims(m as u32);
+                    let (lw, lh) = dds.header.level_dims((m + skip) as u32);
                     out.extend(fnv_dds::decode_blocks(dds.format, lw, lh, l).ok_or("block data too short")?);
                 }
                 (if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm }, out)
@@ -362,7 +386,7 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
             } else {
                 let mut out = Vec::new();
                 for (m, level) in levels.iter().enumerate() {
-                    let (lw, lh) = dds.header.level_dims(m as u32);
+                    let (lw, lh) = dds.header.level_dims((m + skip) as u32);
                     let values = fnv_dds::decode_bc4(dds.format, lw, lh, level).ok_or("invalid BC4 block data")?;
                     if signed {
                         out.extend(values.into_iter().map(|v| (v * 127.0).round() as i8 as u8));
@@ -384,7 +408,7 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
                 } else {
                     let mut out = Vec::new();
                     for (m, level) in levels.iter().enumerate() {
-                        let (lw, lh) = dds.header.level_dims(m as u32);
+                        let (lw, lh) = dds.header.level_dims((m + skip) as u32);
                         let pixels = fnv_dds::decode_bc5(dds.format, lw, lh, level).ok_or("invalid BC5 block data")?;
                         for [r, g] in pixels {
                             // Unsigned: the channels as stored; signed (-1..1): moved to 0..1.
@@ -399,7 +423,7 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
             } else {
                 let mut out = Vec::new();
                 for (m, level) in levels.iter().enumerate() {
-                    let (lw, lh) = dds.header.level_dims(m as u32);
+                    let (lw, lh) = dds.header.level_dims((m + skip) as u32);
                     let pixels = fnv_dds::decode_bc5(dds.format, lw, lh, level).ok_or("invalid BC5 block data")?;
                     for [r, g] in pixels {
                         if usage == TextureUsage::Normal {
@@ -539,11 +563,12 @@ fn dds_cube_image_unguarded(bytes: &[u8], srgb: bool, bc_supported: bool) -> Res
     if dds.levels.len() != 6 {
         return Err(format!("a cube map with {} face(s), not six", dds.levels.len()));
     }
-    let (w, h) = (dds.header.width, dds.header.height);
+    let skip = mip_skip(dds.header.width, dds.header.height).min(dds.levels[0].len().saturating_sub(1));
+    let (w, h) = ((dds.header.width >> skip).max(1), (dds.header.height >> skip).max(1));
     if w != h {
         return Err(format!("cube faces of {w}x{h} are not square"));
     }
-    let mips = dds.levels[0].len() as u32;
+    let mips = (dds.levels[0].len() - skip) as u32;
     let block = matches!(dds.format, Format::Dxt1 | Format::Dxt3 | Format::Dxt5);
     let compressed = block && bc_supported && w % 4 == 0;
     let mut data = Vec::new();
@@ -551,7 +576,7 @@ fn dds_cube_image_unguarded(bytes: &[u8], srgb: bool, bc_supported: bool) -> Res
         if face.len() as u32 != mips {
             return Err("cube faces with different mip counts".into());
         }
-        for (m, l) in face.iter().enumerate() {
+        for (m, l) in face.iter().skip(skip).enumerate() {
             if compressed {
                 data.extend_from_slice(l);
             } else if block {
@@ -2326,13 +2351,14 @@ mod dx10_tests {
     /// size allows parses (fnv-dds takes up to 32 levels) and is refused at upload.
     #[test]
     fn bc7_and_bc4_full_chains_upload_with_exact_lengths() {
-        let total: usize = (0..13).map(|i| (4096usize >> i).max(1).div_ceil(4).pow(2) * 16).sum();
-        let big = dx10(99, 0, 0, 4096, 4096, 13, &vec![0; total]);
+        // Medium quality is the default: exercise its complete 1024px mip chain.
+        let total: usize = (0..11).map(|i| (1024usize >> i).max(1).div_ceil(4).pow(2) * 16).sum();
+        let big = dx10(99, 0, 0, 1024, 1024, 11, &vec![0; total]);
         let img = dds_image(&big, true, true).unwrap();
-        assert_eq!((img.width(), img.texture_descriptor.mip_level_count, img.data.as_ref().unwrap().len()), (4096, 13, total));
-        let too_long = dx10(99, 0, 0, 4096, 4096, 14, &vec![0; total + 16]);
+        assert_eq!((img.width(), img.texture_descriptor.mip_level_count, img.data.as_ref().unwrap().len()), (1024, 11, total));
+        let too_long = dx10(99, 0, 0, 1024, 1024, 12, &vec![0; total + 16]);
         assert!(Dds::parse(&too_long).is_ok());
-        assert!(dds_image(&too_long, true, true).unwrap_err().contains("14 mip levels"));
+        assert!(dds_image(&too_long, true, true).unwrap_err().contains("12 mip levels"));
         let small = dx10(98, 0, 0, 8, 4, 4, &[0; 80]);
         let img = dds_image(&small, false, true).unwrap();
         assert_eq!((img.texture_descriptor.mip_level_count, img.data.as_ref().unwrap().len()), (4, 80));

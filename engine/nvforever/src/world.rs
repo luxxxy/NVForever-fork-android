@@ -840,6 +840,8 @@ pub struct ReadAhead {
     /// Completed worker results collected during the last read-ahead pass. Kept empty
     /// between frames so its allocation can be reused instead of rebuilt every frame.
     done: Vec<((i32, i32), CellAhead)>,
+    /// Reused key scratch for evicting read-ahead cells outside the active ring.
+    far: Vec<(i32, i32)>,
     /// The start's cells read ahead on the read pool ([`start_pool_prep`]).
     start: StartPrep,
 }
@@ -955,8 +957,14 @@ pub(crate) fn read_ahead_cells(world: &WorldData, ahead: &mut ReadAhead, area: A
     // freed on a worker thread. A crossing leaves a row of the outer ring's cells, mostly
     // never loaded; freeing them here took 9-16 ms of the frame [observed 2026-11-19,
     // `profile hitch` spans, stress tour Goodsprings-Primm at --step 2048].
-    let far: Vec<(i32, i32)> = ahead.listed.keys().filter(|c| steps(c) > ring + 1).copied().collect();
-    let left: Vec<CellAhead> = far.iter().filter_map(|c| ahead.listed.remove(c)).collect();
+    ahead.far.clear();
+    ahead.far.extend(ahead.listed.keys().filter(|c| steps(c) > ring + 1).copied());
+    let mut left: Vec<CellAhead> = Vec::new();
+    for c in ahead.far.drain(..) {
+        if let Some(cell) = ahead.listed.remove(&c) {
+            left.push(cell);
+        }
+    }
     if !left.is_empty() {
         nvf_assets::read_pool::read_pool().spawn(async move { drop(left) }).detach();
     }
@@ -2456,6 +2464,7 @@ fn spawn_or_wait(
 
 /// Draw the placed actors waiting for their parts ([`Streamer::waiting`]) whose parts
 /// are in; those of cells gone since are dropped.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_waiting_actors(
     mut commands: Commands,
     mut streamer: ResMut<Streamer>,
@@ -2464,6 +2473,8 @@ pub fn draw_waiting_actors(
     sim: Option<Res<nvf_play::sim::SimState>>,
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
+    mut loaded_cells: Local<HashSet<Entity>>,
+    mut waiting_scratch: Local<Vec<WaitingActor>>,
 ) {
     if streamer.waiting.is_empty() {
         return;
@@ -2471,9 +2482,18 @@ pub fn draw_waiting_actors(
     let Some(aw) = actor_world.as_deref() else { return };
     let s = &mut *streamer;
     let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
+    // Build the loaded-cell membership index once. Scanning every loaded cell for every
+    // waiting actor made this pass O(waiting actors × loaded cells) on busy exteriors.
+    // Reuse the membership set across frames to avoid allocating and rehashing it
+    // every time waiting actors are checked.
+    loaded_cells.clear();
+    loaded_cells.extend(s.loaded.values().copied());
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
-    for w in std::mem::take(&mut s.waiting) {
-        if !s.loaded.values().any(|&e| e == w.cell) {
+    // Keep both queue allocations alive across frames instead of replacing the
+    // streamer's Vec with a fresh allocation on every pass.
+    std::mem::swap(&mut s.waiting, &mut *waiting_scratch);
+    for w in waiting_scratch.drain(..) {
+        if !loaded_cells.contains(&w.cell) {
             continue;
         }
         if !crate::readahead::ready_to_draw(aw, sim.as_deref().map(|s| &s.world), &mut ctx, &mut ahead, w.reference, w.base, w.creature) {

@@ -300,27 +300,54 @@ impl Placement {
         }
     }
 
-    /// Size rayon's global pool to the placement's budget, when the process was
-    /// restricted (#3148). Rayon sizes its pool from `available_parallelism`, which still
-    /// counts every logical processor under CPU sets (module notes, #1416), so a 16-LP
-    /// domain of a 32-LP chip got 32 workers for the load-time data building (the forms,
-    /// the references, the scripts' compile). Call once, right after [`place`], before
-    /// the first rayon use; the outcome is logged with the placement's line.
-    /// Nothing is done without a restriction, or when the player set
-    /// `RAYON_NUM_THREADS` (their choice stands).
+    /// Size Rayon's global pool before its first use. Windows uses the CPU-placement
+    /// budget when the process was restricted (#3148); Android uses a bounded default so
+    /// background data-building leaves capacity for Bevy's main/render threads. Desktop
+    /// otherwise keeps Rayon's own sizing. Call once, right after [`place`]; the outcome
+    /// is logged with the placement's line. A player-set `RAYON_NUM_THREADS` always wins.
     pub fn size_rayon(&mut self) {
-        let Some(threads) = rayon_threads(self.pool_threads, std::env::var_os("RAYON_NUM_THREADS").is_some()) else { return };
+        let player_set = std::env::var_os("RAYON_NUM_THREADS").is_some();
+        let android_default = default_android_rayon_threads();
+        let Some(threads) = rayon_threads(self.pool_threads, player_set, android_default) else { return };
         match rayon_pool(threads).build_global() {
-            Ok(()) => self.rayon_line = Some(format!("cpu placement: rayon's pool {threads} threads, as the task pools")),
+            Ok(()) => {
+                self.rayon_line = Some(if self.pool_threads.is_some() {
+                    format!("cpu placement: rayon's pool {threads} threads, as the task pools")
+                } else {
+                    format!("cpu placement: rayon's pool {threads} threads (Android default cap: at most {ANDROID_RAYON_MAX_THREADS}; RAYON_NUM_THREADS overrides)")
+                });
+            }
             Err(e) => self.warnings.push(format!("cpu placement: rayon's pool keeps its own size ({e})")),
         }
     }
 }
 
+/// Android has four performance cores on the target POCO M8 class of device. Keep
+/// background data-building work bounded so it does not occupy every CPU alongside
+/// Bevy's main/render threads. A player-provided RAYON_NUM_THREADS always wins.
+const ANDROID_RAYON_MAX_THREADS: usize = 4;
+
+fn default_android_rayon_threads() -> Option<usize> {
+    #[cfg(target_os = "android")]
+    {
+        Some(std::thread::available_parallelism()
+            .map_or(ANDROID_RAYON_MAX_THREADS, |n| n.get())
+            .clamp(1, ANDROID_RAYON_MAX_THREADS))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
 /// The threads rayon's global pool gets: the task pools' budget when the process was
-/// restricted, `None` (rayon's own sizing) otherwise or when the player named a count.
-fn rayon_threads(pool_threads: Option<usize>, player_set: bool) -> Option<usize> {
-    pool_threads.filter(|n| *n > 0 && !player_set)
+/// restricted; otherwise Android's bounded default, or Rayon's own sizing. A player-set
+/// RAYON_NUM_THREADS always takes precedence.
+fn rayon_threads(pool_threads: Option<usize>, player_set: bool, android_default: Option<usize>) -> Option<usize> {
+    if player_set {
+        return None;
+    }
+    pool_threads.filter(|n| *n > 0).or_else(|| android_default.filter(|n| *n > 0))
 }
 
 fn rayon_pool(threads: usize) -> rayon::ThreadPoolBuilder {
@@ -573,9 +600,14 @@ mod tests {
         assert_eq!(pool_threads(&dom(96, 0, 16)), 16);
         // Rayon's pool takes the same budget (#3148): only under a restriction, and not
         // over the player's own RAYON_NUM_THREADS.
-        assert_eq!(rayon_threads(Some(16), false), Some(16));
-        assert_eq!(rayon_threads(Some(16), true), None);
-        assert_eq!(rayon_threads(None, false), None);
+        assert_eq!(rayon_threads(Some(16), false, None), Some(16));
+        assert_eq!(rayon_threads(Some(16), true, None), None);
+        assert_eq!(rayon_threads(None, false, None), None);
+        // Android leaves CPU capacity for Bevy's main/render threads. An explicit
+        // environment override remains authoritative; a desktop keeps Rayon's default.
+        assert_eq!(rayon_threads(None, false, Some(4)), Some(4));
+        assert_eq!(rayon_threads(None, true, Some(4)), None);
+        assert_eq!(rayon_threads(Some(8), false, Some(4)), Some(8));
         // A pool built the way the global one is has that many workers (a local pool
         // here: the global one can be built once a process).
         let pool = rayon_pool(3).build().unwrap();

@@ -5,10 +5,15 @@ on:
   push:
     branches:
       - android/poco-m8-optimization
+      - android/startup-scheduling-fix
     paths:
       - 'android/**'
       - 'engine/nvf-android/**'
       - 'engine/nvforever/**'
+      - 'engine/nvf-assets/**'
+      - 'crates/fnv-sim/**'
+      - 'crates/fnv-nav/**'
+      - 'crates/fnv-world/**'
       - 'tools/android/**'
       - 'docs/design/android-performance-capture.md'
       - '.github/workflows/android.yml'
@@ -17,6 +22,9 @@ on:
       - 'android/**'
       - 'engine/nvf-android/**'
       - 'engine/nvforever/**'
+      - 'crates/fnv-sim/**'
+      - 'crates/fnv-nav/**'
+      - 'crates/fnv-world/**'
       - 'tools/android/**'
       - '.github/workflows/android.yml'
 
@@ -112,12 +120,24 @@ jobs:
       - name: Android launcher consumer controls
         shell: bash
         run: cargo test -p nvf-launcher --no-default-features --features mobile --lib --locked --jobs 2 mobile::tests
+      - name: Placed-reference and navigation regression tests
+        shell: bash
+        run: cargo test -p fnv-sim -p fnv-nav -p fnv-world --lib --locked --jobs 2
       - name: Skinning WESL, SPIR-V and matrix layout controls
         shell: bash
         run: cargo test --manifest-path tools/android/skinning-check/Cargo.toml --target-dir target-android-cpu --locked --jobs 6
       - name: Build the signed ARM64 APK with optimized Rust release profile
         shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "1"
         run: python3 tools/android/build.py --profile release --jobs 2
+      - name: Verify native symbols for Android startup diagnostics
+        shell: bash
+        run: |
+          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          sections="$RUNNER_TEMP/nvf-native-sections.txt"
+          "$readelf" -S native-libs/arm64-v8a/libnvf_android.so > "$sections"
+          grep -q '\.debug_line' "$sections"
       - name: Build the unsigned release package and verify Android privacy policy
         shell: bash
         run: |

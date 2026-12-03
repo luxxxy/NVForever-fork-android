@@ -45,7 +45,7 @@ ignore = [
     # engine gets it only through winit's Linux window decorations (sctk-adwaita ->
     # ab_glyph), which Bevy 0.20 pins; look again at the next Bevy upgrade
     # (docs/design/dependencies.md).
-    { id = "RUSTSEC-2026-0192", reason = "unmaintained, via winit's sctk-adwaita in Bevy 0.20; no upgrade available" },
+    { id = "RUSTSEC-2026-0192", reason = "Unmaintained, transitively required by winit/Bevy 0.20; no upgrade available" },
 ]
 
 [bans]

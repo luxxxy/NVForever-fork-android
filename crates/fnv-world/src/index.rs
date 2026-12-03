@@ -149,6 +149,8 @@ const NOT_REFS: [&[u8; 4]; 2] = [b"LAND", b"NAVM"];
 
 impl WorldIndex {
     pub fn build(lo: &LoadOrder, schema: &Schema) -> WorldIndex {
+        #[cfg(target_os = "android")]
+        let started = std::time::Instant::now();
         let mut ix = WorldIndex::default();
         let mut lands: HashMap<u32, u32> = HashMap::new();
         for (pi, p) in lo.plugins.iter().enumerate() {
@@ -216,6 +218,16 @@ impl WorldIndex {
             }
         }
         ix.take_parent_data();
+        #[cfg(target_os = "android")]
+        eprintln!(
+            "startup world index: {} plugins, {} worlds, {} cells, {} references, {} errors, built in {:.2}s",
+            lo.plugins.len(),
+            ix.worldspaces.len(),
+            ix.cells.len(),
+            ix.refs.len(),
+            ix.errors.len(),
+            started.elapsed().as_secs_f64()
+        );
         ix
     }
 
