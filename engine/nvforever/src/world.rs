@@ -2471,9 +2471,12 @@ pub fn draw_waiting_actors(
     let Some(aw) = actor_world.as_deref() else { return };
     let s = &mut *streamer;
     let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
+    // Build the loaded-cell membership index once. Scanning every loaded cell for every
+    // waiting actor made this pass O(waiting actors × loaded cells) on busy exteriors.
+    let loaded: HashSet<Entity> = s.loaded.values().copied().collect();
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
     for w in std::mem::take(&mut s.waiting) {
-        if !s.loaded.values().any(|&e| e == w.cell) {
+        if !loaded.contains(&w.cell) {
             continue;
         }
         if !crate::readahead::ready_to_draw(aw, sim.as_deref().map(|s| &s.world), &mut ctx, &mut ahead, w.reference, w.base, w.creature) {
