@@ -840,6 +840,8 @@ pub struct ReadAhead {
     /// Completed worker results collected during the last read-ahead pass. Kept empty
     /// between frames so its allocation can be reused instead of rebuilt every frame.
     done: Vec<((i32, i32), CellAhead)>,
+    /// Reused key scratch for evicting read-ahead cells outside the active ring.
+    far: Vec<(i32, i32)>,
     /// The start's cells read ahead on the read pool ([`start_pool_prep`]).
     start: StartPrep,
 }
@@ -955,8 +957,14 @@ pub(crate) fn read_ahead_cells(world: &WorldData, ahead: &mut ReadAhead, area: A
     // freed on a worker thread. A crossing leaves a row of the outer ring's cells, mostly
     // never loaded; freeing them here took 9-16 ms of the frame [observed 2026-11-19,
     // `profile hitch` spans, stress tour Goodsprings-Primm at --step 2048].
-    let far: Vec<(i32, i32)> = ahead.listed.keys().filter(|c| steps(c) > ring + 1).copied().collect();
-    let left: Vec<CellAhead> = far.iter().filter_map(|c| ahead.listed.remove(c)).collect();
+    ahead.far.clear();
+    ahead.far.extend(ahead.listed.keys().filter(|c| steps(c) > ring + 1).copied());
+    let mut left: Vec<CellAhead> = Vec::new();
+    for c in ahead.far.drain(..) {
+        if let Some(cell) = ahead.listed.remove(&c) {
+            left.push(cell);
+        }
+    }
     if !left.is_empty() {
         nvf_assets::read_pool::read_pool().spawn(async move { drop(left) }).detach();
     }
