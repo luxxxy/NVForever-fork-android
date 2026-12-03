@@ -2351,13 +2351,14 @@ mod dx10_tests {
     /// size allows parses (fnv-dds takes up to 32 levels) and is refused at upload.
     #[test]
     fn bc7_and_bc4_full_chains_upload_with_exact_lengths() {
-        let total: usize = (0..13).map(|i| (4096usize >> i).max(1).div_ceil(4).pow(2) * 16).sum();
-        let big = dx10(99, 0, 0, 4096, 4096, 13, &vec![0; total]);
+        // Medium quality is the default: exercise its complete 1024px mip chain.
+        let total: usize = (0..11).map(|i| (1024usize >> i).max(1).div_ceil(4).pow(2) * 16).sum();
+        let big = dx10(99, 0, 0, 1024, 1024, 11, &vec![0; total]);
         let img = dds_image(&big, true, true).unwrap();
-        assert_eq!((img.width(), img.texture_descriptor.mip_level_count, img.data.as_ref().unwrap().len()), (4096, 13, total));
-        let too_long = dx10(99, 0, 0, 4096, 4096, 14, &vec![0; total + 16]);
+        assert_eq!((img.width(), img.texture_descriptor.mip_level_count, img.data.as_ref().unwrap().len()), (1024, 11, total));
+        let too_long = dx10(99, 0, 0, 1024, 1024, 12, &vec![0; total + 16]);
         assert!(Dds::parse(&too_long).is_ok());
-        assert!(dds_image(&too_long, true, true).unwrap_err().contains("14 mip levels"));
+        assert!(dds_image(&too_long, true, true).unwrap_err().contains("12 mip levels"));
         let small = dx10(98, 0, 0, 8, 4, 4, &[0; 80]);
         let img = dds_image(&small, false, true).unwrap();
         assert_eq!((img.texture_descriptor.mip_level_count, img.data.as_ref().unwrap().len()), (4, 80));
